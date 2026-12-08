@@ -347,31 +347,35 @@ selftest() {
 	done
 	st_late=''
 	grep -q 'data-selftest="' "$st_tmp/dom" 2>/dev/null || st_late=1
-	# The browser normally ends by itself right after printing. One that has not (some stay open
-	# the first time they are ever run on a computer) is asked to stop and, if it does not act on
-	# that either, stopped outright. This check must never be what keeps an install from finishing.
-	st_n=0
-	while kill -0 "$st_pid" 2>/dev/null && [ -z "$st_late" ] && [ "$st_n" -lt 3 ]; do
-		sleep 1
-		st_n=$((st_n + 1))
-	done
-	if kill -0 "$st_pid" 2>/dev/null; then
-		kill "$st_pid" 2>/dev/null
+	# The browser normally ends by itself within a few seconds of printing. One that has not after
+	# ten (some stay open the first time they are ever run on a computer), or that printed nothing
+	# in 45, is asked to stop and, if it does not act on that either, stopped outright. This check
+	# must never be what keeps an install from finishing. (All of it runs with the shell's own
+	# remarks about stopped programs switched off.)
+	{
 		st_n=0
-		while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 5 ]; do
+		while kill -0 "$st_pid" && [ -z "$st_late" ] && [ "$st_n" -lt 10 ]; do
 			sleep 1
 			st_n=$((st_n + 1))
 		done
-		kill -9 "$st_pid" 2>/dev/null
-		st_n=0
-		while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 3 ]; do
-			sleep 1
-			st_n=$((st_n + 1))
-		done
-	else
-		st_late=''
-	fi
-	kill -0 "$st_pid" 2>/dev/null || wait "$st_pid" 2>/dev/null
+		if kill -0 "$st_pid"; then
+			kill "$st_pid"
+			st_n=0
+			while kill -0 "$st_pid" && [ "$st_n" -lt 5 ]; do
+				sleep 1
+				st_n=$((st_n + 1))
+			done
+			kill -9 "$st_pid"
+			st_n=0
+			while kill -0 "$st_pid" && [ "$st_n" -lt 3 ]; do
+				sleep 1
+				st_n=$((st_n + 1))
+			done
+		else
+			st_late=''
+		fi
+		kill -0 "$st_pid" || wait "$st_pid"
+	} 2>/dev/null
 	if grep -q 'data-selftest="pass"' "$st_tmp/dom" 2>/dev/null; then
 		st_rc=0
 		echo "passed"

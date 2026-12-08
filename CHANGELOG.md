@@ -27,7 +27,7 @@ More fixes from real machines: Apple Silicon Macs, and Firefox.
   account also takes away the empty folders it had made on the way.
 - **The check after an install** (Mac and Linux) can no longer hold an install up. On one test
   Mac, Chrome printed the result the first time it was ever run there and then never ended. The
-  check now takes the result as soon as it is printed; a browser that is still open a few
+  check now takes the result as soon as it is printed; a browser that is still open ten
   seconds later is asked to stop and, if it does not, stopped outright. One that prints nothing
   within 45 seconds is stopped the same way, and the installer says the check was skipped.
 - **Mac installer.** If the browser Petal will use has never been opened on that Mac, the

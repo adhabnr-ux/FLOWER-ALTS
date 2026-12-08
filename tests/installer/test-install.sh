@@ -336,9 +336,21 @@ chmod +x "$LINGER"
 T0=$(date +%s)
 OUT=$(HOME="$H" PETAL_BROWSER="$LINGER" "$L" --selftest 2>&1)
 same "--selftest takes the result of a browser that prints it and then never ends" "$?" 0
-same "as a pass" "$OUT" "passed"
-check "without waiting out the 45 seconds" test "$(($(date +%s) - T0))" -lt 30
+same "as a pass, and says nothing else" "$OUT" "passed"
+check "without waiting out the 45 seconds" test "$(($(date +%s) - T0))" -lt 35
 check "and that browser was stopped too" gone "$WORK/lingering-browser.pid"
+# The same under each shell that may be this computer's "sh" (a Mac's is bash, which remarks on
+# programs it had to stop unless told not to).
+for shell in bash dash zsh; do
+	command -v "$shell" >/dev/null 2>&1 || continue
+	rm -f "$WORK/lingering-browser.pid" "$WORK/hung-browser.pid"
+	OUT=$(HOME="$H" PATH="$QUICK:$PATH" PETAL_BROWSER="$LINGER" "$shell" "$L" --selftest 2>&1)
+	same "run by $shell: a browser that never ends still gives its result, and nothing else is said" "$OUT" "passed"
+	check "run by $shell: and it is stopped" gone "$WORK/lingering-browser.pid"
+	OUT=$(HOME="$H" PATH="$QUICK:$PATH" PETAL_BROWSER="$HUNG" "$shell" "$L" --selftest 2>&1)
+	same "run by $shell: a browser that hangs is given up on, and nothing else is said" "$OUT" "skipped (the browser did not finish within 45 seconds)"
+	check "run by $shell: and it is stopped" gone "$WORK/hung-browser.pid"
+done
 same "--which names the browser" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
 # the browser that runs the checks must not be able to leave files in the real home folder
 ENVB="$WORK/browser-env"
