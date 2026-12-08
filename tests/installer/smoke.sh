@@ -119,6 +119,7 @@ done
 check_not "nothing called \"null\" was left in the working folder" test -e null
 OUT=$(sh -c "$PLAIN" 2>&1)
 same "the plain Mac / Linux command installs too" "$?" 0
+INSTALL_OUT=$OUT
 
 # ---------------------------------------------------------------------------------------------
 section "What was installed"
@@ -233,10 +234,39 @@ probe_script_app() {
 	pkill -f "$pr_dir/Probe.app" >/dev/null 2>&1
 	rm -rf "$pr_dir"
 }
+# The process that holds Petal's browser profile right now (a running browser keeps a lock there).
+profile_holder() {
+	for ph_lock in "$DATA"/profiles/*/SingletonLock; do
+		ph_pid=$(readlink "$ph_lock" 2>/dev/null | sed 's/.*-//')
+		case "$ph_pid" in '' | *[!0-9]*) continue ;; esac
+		if kill -0 "$ph_pid" 2>/dev/null; then printf '%s\n' "$ph_pid"; return 0; fi
+	done
+	return 1
+}
 if [ "$WHICH" = "the default browser" ]; then
 	printf '  skip  no Chrome, Edge, Brave or Chromium on this machine\n'
 else
 	if [ "$OS" = mac ]; then
+		# The first time a downloaded app is opened, macOS asks its owner to confirm ("... is an app
+		# downloaded from the Internet. Are you sure you want to open it?"). A person answered that
+		# for their browser the day they first opened it. On this machine nobody ever has, and
+		# nobody is here to click, so the test answers for the browser by clearing its mark. (It
+		# first checks that the installer warned about the question.)
+		BROWSER_APP=${WHICH%/Contents/MacOS/*}
+		MARK=$(xattr -p com.apple.quarantine "$BROWSER_APP" 2>/dev/null | cut -d';' -f1)
+		case "$MARK" in
+			'') printf "        this machine's browser carries no first-open mark\n" ;;
+			*)
+				if [ $((0x$MARK & 0x40)) -eq 0 ]; then
+					printf "        this machine's browser has never been opened (mark %s)\n" "$MARK"
+					contains "the installer said that macOS would ask about that, once" "$INSTALL_OUT" "has not been opened on this Mac yet"
+					xattr -dr com.apple.quarantine "$BROWSER_APP" 2>/dev/null || sudo -n xattr -dr com.apple.quarantine "$BROWSER_APP" 2>/dev/null
+					check_not "the question is answered for this machine's browser" xattr -p com.apple.quarantine "$BROWSER_APP"
+				else
+					printf "        this machine's browser has been opened before (mark %s)\n" "$MARK"
+				fi
+				;;
+		esac
 		open "$HOME/Applications/Petal.app"
 	else
 		(xvfb-run -a "$LAUNCHER" >/dev/null 2>&1 &)
@@ -263,11 +293,12 @@ else
 		rm -f "$DATA/last-start"
 		open "$HOME/Applications/Petal.app"
 		n=0
-		while ! pgrep -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 && [ "$n" -lt 60 ]; do
+		while ! profile_holder >/dev/null && [ "$n" -lt 60 ]; do
 			sleep 1
 			n=$((n + 1))
 		done
-		check "it opens again after being closed (after ${n}s)" pgrep -f -- "--user-data-dir=$DATA/profiles"
+		check "it opens again after being closed: a running browser holds Petal's profile (after ${n}s)" profile_holder
+		check "and that start was noted too" test -s "$DATA/last-start"
 		n=0
 		while pgrep -f "Petal.app/Contents/MacOS/applet" >/dev/null 2>&1 && [ "$n" -lt 15 ]; do
 			sleep 1

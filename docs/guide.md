@@ -89,6 +89,10 @@ back to.
 - **The same round in two windows**: each window shows what the other saves, at the latest when
   you come back to it. If both had unsaved changes, the one saved last is kept, a notice says
   so, and the other is in History under "Saved from another window".
+- **On a Mac, a question about your browser appears instead of Petal** ("Google Chrome is an app
+  downloaded from the Internet. Are you sure you want to open it?"): that is macOS asking about
+  the browser Petal's window opens in, because that browser has never been opened on this Mac.
+  Choose **Open**. It asks once.
 - **The installed app will not open**: run the install command again. It repairs the app and
   leaves your rounds alone. If it still will not open, the one-line file `last-start` in
   Petal's folder says when it last tried and in which browser; include it when you report it.

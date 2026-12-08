@@ -560,7 +560,7 @@ const renameFromInside = (page, title) =>
 	}, title);
 const savedAsTitle = (title) => document.querySelector('.save-state')?.dataset.state === 'saved' && document.title.startsWith(title);
 const comeBack = (page) => page.evaluate(() => window.dispatchEvent(new Event('focus')));
-const firstCellIs = (want) => (document.querySelector('.cell-text')?.textContent ?? null) === want;
+const cellsAre = (want) => [...document.querySelectorAll('.cell-text')].map((el) => el.textContent).join('\n') === want;
 const hasConflictNotice = (text) => [...document.querySelectorAll('.toast')].some((el) => el.textContent.includes(text));
 /** Where the caret is in the focused cell, as a character offset (null if no cell has it). */
 const caretIn = (page) =>
@@ -608,27 +608,30 @@ test('two windows on the same round never silently lose work', async (t) => {
 		assert.equal(await caretIn(two), 4, 'and at the same place in it');
 		assert.equal(await two.locator('.toast', { hasText: CONFLICT }).count(), 0, 'following is not a conflict');
 
-		// both edit before either saves: the later save wins and the other version goes to History
+		// both edit before either saves: the later save wins and the other version goes to History.
+		// Each window types where its caret already is, so this also shows that a window you come
+		// back to still has its caret where you left it (window two's is after "from").
 		await page.bringToFront();
-		await page.locator('.cell-text').first().click();
-		await page.keyboard.press('End');
+		await page.keyboard.press('Home');
+		for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+		assert.equal(await focusedText(page), 'added in one');
+		assert.equal(await caretIn(page), 3);
 		await two.bringToFront();
-		await two.locator('.cell-text').first().click();
-		await two.keyboard.press('End');
 		await two.keyboard.type('2');
 		await page.bringToFront();
 		await page.keyboard.type('1');
+		const typed = { one: 'from window one\nadd1ed in one', two: 'from2 window one\nadded in one' };
 		// whichever saved second is told, and its words are the ones kept
 		const later = await Promise.any([page, two].map((p) => eventually(p, hasConflictNotice, CONFLICT, 20000).then(() => p)));
 		const earlier = later === page ? two : page;
-		const kept = later === page ? 'from window one1' : 'from window one2';
-		const filed = later === page ? 'from window one2' : 'from window one1';
+		const kept = later === page ? typed.one : typed.two;
+		const filed = later === page ? typed.two : typed.one;
 		t.diagnostic('the window that saved second: ' + (later === page ? 'one' : 'two'));
 		await later.bringToFront();
 		await saved(later);
-		assert.equal((await picture(later)).split('\n')[0], kept);
-		await follows(earlier, firstCellIs, kept);
-		assert.equal((await picture(earlier)).split('\n')[0], kept, 'both windows end up showing the same round');
+		assert.equal(await picture(later), kept, 'each window typed at its own caret, and the later save is the one kept');
+		await follows(earlier, cellsAre, kept);
+		assert.equal(await picture(earlier), kept, 'both windows end up showing the same round');
 		assert.equal(await earlier.locator('.toast', { hasText: CONFLICT }).count(), 0, 'only one of them had a conflict');
 
 		// the words that lost are in History, one click away
@@ -642,7 +645,7 @@ test('two windows on the same round never silently lose work', async (t) => {
 		await row.first().getByRole('button', { name: 'Open as a copy' }).click();
 		await later.waitForFunction(() => /earlier version/.test(document.querySelector('.round-title')?.value ?? ''));
 		await later.waitForSelector('.editor .cell-text');
-		assert.equal((await picture(later)).split('\n')[0], filed, 'the other window’s words are still there to get back');
+		assert.equal(await picture(later), filed, 'the other window’s words are still there to get back');
 		assert.deepEqual(s.problems, []);
 	} finally {
 		await s.close();
@@ -798,9 +801,11 @@ test('notes and a title that are still being typed are never replaced by another
 		await comeBack(two);
 		await eventually(two, () => document.title.startsWith('Semis'));
 		assert.equal(await two.locator('.round-title').inputValue(), 'Being typed', 'the half-typed title is still in its box');
+		// (the notice from the earlier conflict may or may not still be on screen: only a new one counts)
+		const noticesBefore = await two.locator('.toast', { hasText: CONFLICT }).count();
 		await two.locator('.round-title').press('Enter');
 		await eventually(two, savedAsTitle, 'Being typed');
-		assert.equal(await two.locator('.toast', { hasText: CONFLICT }).count(), 1, 'no new conflict: it had caught up before the title was entered');
+		assert.ok((await two.locator('.toast', { hasText: CONFLICT }).count()) <= noticesBefore, 'no new conflict: it had caught up before the title was entered');
 		await comeBack(page);
 		await eventually(page, () => document.querySelector('.round-title')?.value === 'Being typed');
 		assert.equal(await picture(page), 'one');

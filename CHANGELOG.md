@@ -20,6 +20,9 @@ More fixes from real machines: Apple Silicon Macs, and Firefox.
   leaves a title that is half typed alone.
 - The launcher notes its latest start (time, browser) in one line in Petal's folder, to help
   when something needs looking into. It is overwritten each time and never sent anywhere.
+- **Mac installer.** If the browser Petal will use has never been opened on that Mac, the
+  installer says that macOS will ask once whether to open it. (That question, on a test Mac
+  whose Chrome nobody had ever opened, is what made Petal look as if it would not start.)
 
 ## 1.0.1 (2026-12-08)
 

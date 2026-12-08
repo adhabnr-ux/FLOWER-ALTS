@@ -316,6 +316,32 @@ fi
 run_installer "$H" sh --purge >/dev/null 2>&1
 
 if [ "$OS" = mac ]; then
+	section "A browser that has never been opened on this Mac"
+	# macOS marks a downloaded app until its owner has confirmed opening it once. The installer
+	# says so when the browser Petal will use still carries that mark, and only then.
+	H=$(new_home "home-first-open")
+	said_it() { case "$1" in *'has not been opened on this Mac yet'*) return 0 ;; *) return 1 ;; esac; }
+	OUT=$(EXTRA_ENV="PETAL_BROWSER=$GOOD" run_installer "$H" sh 2>&1)
+	check_not "a browser that is not an app gets no such note" said_it "$OUT"
+	NEWB="$WORK/New Browser.app"
+	mkdir -p "$NEWB/Contents/MacOS"
+	cp "$GOOD" "$NEWB/Contents/MacOS/New Browser"
+	xattr -w com.apple.quarantine '0181;65f00000;Safari;' "$NEWB"
+	MARK=$(xattr -p com.apple.quarantine "$NEWB" 2>&1)
+	printf 'chrome|%s\n' "$NEWB/Contents/MacOS/New Browser" >"$(data_of "$H")/browser"
+	OUT=$(run_installer "$H" sh 2>&1)
+	contains "the installer says that macOS will ask about it, once" "$OUT" "New Browser has not been opened on this Mac yet"
+	contains "and what to answer" "$OUT" "Choose Open"
+	HOME="$H" PETAL_DRY_RUN=1 "$(launcher_of "$H")" >/dev/null 2>&1
+	same "Petal itself never changes the browser's mark" "$(xattr -p com.apple.quarantine "$NEWB" 2>&1)" "$MARK"
+	xattr -w com.apple.quarantine '01c1;65f00000;Safari;' "$NEWB"
+	OUT=$(run_installer "$H" sh 2>&1)
+	check_not "once its owner has said yes, nothing is said" said_it "$OUT"
+	xattr -d com.apple.quarantine "$NEWB"
+	OUT=$(run_installer "$H" sh 2>&1)
+	check_not "nor for a browser that never had the mark" said_it "$OUT"
+	run_installer "$H" sh --purge >/dev/null 2>&1
+
 	section "A Mac that will not build an applet"
 	H=$(new_home "home-no-applet")
 	BEFORE=$(flower_print "$H")

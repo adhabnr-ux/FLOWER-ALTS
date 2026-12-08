@@ -452,10 +452,12 @@ do_install() {
 	say ""
 	say "${BOLD}Petal is installed.${RESET}"
 	say "  Open it:    $OPEN_HINT"
-	say "  Browser:    $("$LAUNCHER" --which 2>/dev/null || echo 'the default browser')"
+	fi_browser=$("$LAUNCHER" --which 2>/dev/null || echo 'the default browser')
+	say "  Browser:    $fi_browser"
 	say "  Your rounds stay on this computer, in:  $DATA"
 	say "  Update:     run the same install command again"
 	say "  Uninstall:  curl -fsSL https://raw.githubusercontent.com/$REPO/HEAD/install.sh | sh -s -- --uninstall"
+	if [ "$OS" = mac ]; then mac_first_open_hint "$fi_browser"; fi
 	if [ -n "${PETAL_OPEN:-}" ]; then "$LAUNCHER" >/dev/null 2>&1 || true; fi
 }
 
@@ -528,6 +530,24 @@ EOF
 </plist>
 EOF
 	MAC_APP_KIND=script
+}
+
+# The first time an app that was downloaded is opened, macOS asks its owner to confirm ("... is
+# an app downloaded from the Internet. Are you sure you want to open it?"). If the browser that
+# Petal will use has never been opened on this Mac, say so now, so that the question is no
+# surprise when it comes up under Petal's name. (Petal never answers it for you.)
+mac_first_open_hint() { # mac_first_open_hint <browser program>
+	case "$1" in */Contents/MacOS/*) ;; *) return 0 ;; esac
+	mh_app=${1%/Contents/MacOS/*}
+	mh_flags=$(xattr -p com.apple.quarantine "$mh_app" 2>/dev/null | cut -d';' -f1) || return 0
+	case "$mh_flags" in '' | *[!0-9a-fA-F]*) return 0 ;; esac
+	# 0x40 in that mark means "the owner has said yes".
+	if [ $((0x$mh_flags & 0x40)) -eq 0 ]; then
+		mh_name=${mh_app##*/}
+		say ""
+		say "  Note: ${mh_name%.app} has not been opened on this Mac yet. The first time, macOS will"
+		say "  ask whether you are sure you want to open it. Choose Open and Petal's window appears."
+	fi
 }
 
 install_mac() {
