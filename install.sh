@@ -338,17 +338,24 @@ selftest() {
 			--user-data-dir="$st_tmp/profile" --dump-dom "$URL#selftest" >"$st_tmp/dom" 2>/dev/null
 	) &
 	st_pid=$!
+	# Wait for the result (the page writes it into what the browser prints), for the browser to
+	# end, or for 45 seconds, whichever comes first.
 	st_n=0
-	while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 45 ]; do
+	while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 45 ] && ! grep -q 'data-selftest="' "$st_tmp/dom" 2>/dev/null; do
 		sleep 1
 		st_n=$((st_n + 1))
 	done
 	st_late=''
+	grep -q 'data-selftest="' "$st_tmp/dom" 2>/dev/null || st_late=1
+	# The browser normally ends by itself right after printing. One that has not (some stay open
+	# the first time they are ever run on a computer) is asked to stop and, if it does not act on
+	# that either, stopped outright. This check must never be what keeps an install from finishing.
+	st_n=0
+	while kill -0 "$st_pid" 2>/dev/null && [ -z "$st_late" ] && [ "$st_n" -lt 3 ]; do
+		sleep 1
+		st_n=$((st_n + 1))
+	done
 	if kill -0 "$st_pid" 2>/dev/null; then
-		# Still going after 45 seconds: stop it. A browser that is stuck may not act on being
-		# asked, so after a few more seconds it is stopped outright. This check must never be
-		# what keeps an install from finishing.
-		st_late=1
 		kill "$st_pid" 2>/dev/null
 		st_n=0
 		while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 5 ]; do
@@ -361,6 +368,8 @@ selftest() {
 			sleep 1
 			st_n=$((st_n + 1))
 		done
+	else
+		st_late=''
 	fi
 	kill -0 "$st_pid" 2>/dev/null || wait "$st_pid" 2>/dev/null
 	if grep -q 'data-selftest="pass"' "$st_tmp/dom" 2>/dev/null; then

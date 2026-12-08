@@ -179,72 +179,19 @@ check "pins its downloads to checksums" grep -qE '^SHA_HTML="[0-9a-f]{64}"$' "$I
 same "the pinned checksum is the built file's" "$(sed -n 's/^SHA_HTML="\(.*\)"$/\1/p' "$INSTALLER")" "$WANT_HTML"
 
 # ---------------------------------------------------------------------------------------------
-if [ "$OS" = mac ]; then
-	section "This Mac's browser, run without a window the way Petal's built-in checks run it"
-	# Every install below ends with that run, from a home folder that holds nothing but a pretend
-	# Flower. This shows first, on its own, whether this machine's browser manages that, and how long
-	# it takes; if it does not finish, what it was doing is printed.
-	PROBE_B=''
-	for b in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
-		if [ -x "$b" ]; then
-			PROBE_B=$b
-			break
-		fi
-	done
-	probe_browser() { # probe_browser <name> <home folder, or '' for the real surroundings>
-		local dir="$WORK/probe-$1" pid n=0 took
-		mkdir -p "$dir/home"
-		if [ -n "$2" ]; then
-			env -i PATH="$PATH" HOME="$2" TMPDIR="${TMPDIR:-/tmp}" "$PROBE_B" --headless=new --disable-gpu --disable-breakpad --no-first-run \
-				--no-default-browser-check --user-data-dir="$dir/profile" --dump-dom "file://$ROOT/dist/petal.html#selftest" >"$dir/dom" 2>"$dir/err" &
-		else
-			"$PROBE_B" --headless=new --disable-gpu --disable-breakpad --no-first-run \
-				--no-default-browser-check --user-data-dir="$dir/profile" --dump-dom "file://$ROOT/dist/petal.html#selftest" >"$dir/dom" 2>"$dir/err" &
-		fi
-		pid=$!
-		while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
-			sleep 1
-			n=$((n + 1))
-		done
-		took=$n
-		if kill -0 "$pid" 2>/dev/null; then
-			printf '        still running after %s seconds; what it is doing:\n' "$n"
-			sample "$pid" 1 2>&1 | sed -n '1,70p' | cut -c 1-200 | sed 's/^/        | /'
-			printf '        what it wrote before that:\n'
-			tail -n 15 "$dir/err" 2>/dev/null | cut -c 1-300 | sed 's/^/        | /'
-			# shellcheck disable=SC2046
-			kill -9 $(descendants "$pid") "$pid" 2>/dev/null
-			took=never
-		fi
-		wait "$pid" 2>/dev/null
-		if grep -q 'data-selftest="pass"' "$dir/dom" 2>/dev/null; then
-			printf '        %s: the checks passed (it took about %s seconds)\n' "$1" "$took"
-			return 0
-		fi
-		printf '        %s: no result (finished: %s)\n' "$1" "$took"
-		return 1
-	}
-	if [ -n "$PROBE_B" ]; then
-		printf '        %s\n' "$PROBE_B"
-		probe_browser "as-usual" '' && PROBE_USUAL=yes || PROBE_USUAL=no
-		probe_browser "from-an-empty-home-folder" "$WORK/probe-from-an-empty-home-folder/home" && PROBE_EMPTY=yes || PROBE_EMPTY=no
-		same "the browser runs Petal's checks without a window" "$PROBE_USUAL" yes
-		same "and from a home folder with nothing in it" "$PROBE_EMPTY" yes
-	else
-		printf '  skip  no Chrome, Edge, Brave or Chromium in /Applications\n'
-	fi
-fi
-
-# ---------------------------------------------------------------------------------------------
 for shell in sh bash dash zsh; do
 	command -v "$shell" >/dev/null 2>&1 || continue
 	section "Install, update and uninstall under $shell"
 	H=$(new_home "home-$shell")
 	BEFORE=$(flower_print "$H")
+	# (The first of these is also the first time this machine's browser is run for Petal's
+	# built-in checks. Some browsers do not end by themselves that first time, which once held an
+	# install up for ever; how long each install took is printed for the record.)
+	T0=$(date +%s)
 	OUT=$(run_installer "$H" "$shell" 2>&1)
 	RC=$?
 	same "install succeeds" "$RC" 0
+	printf '        (that took %s seconds; built-in checks: %s)\n' "$(($(date +%s) - T0))" "$(printf '%s\n' "$OUT" | sed -n 's/^.*built-in checks: //p' | head -n 1)"
 	contains "says it is installed" "$OUT" "Petal is installed."
 	D=$(data_of "$H")
 	L=$(launcher_of "$H")
@@ -367,17 +314,31 @@ QUICK="$WORK/quick"
 mkdir -p "$QUICK"
 printf '#!/bin/sh\nexec "%s" 0.05\n' "$(command -v sleep)" >"$QUICK/sleep"
 chmod +x "$HUNG" "$QUICK/sleep"
+gone() { # gone <pid file>: true once that process is no more (waits a few seconds for it)
+	local pid n=0
+	pid=$(cat "$1" 2>/dev/null)
+	[ -n "$pid" ] || return 1
+	while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 25 ]; do
+		sleep 0.2
+		n=$((n + 1))
+	done
+	! kill -0 "$pid" 2>/dev/null
+}
 OUT=$(HOME="$H" PATH="$QUICK:$PATH" PETAL_BROWSER="$HUNG" "$L" --selftest 2>&1)
 same "--selftest gives up on a browser that hangs" "$?" 2
 contains "and says that it did not finish" "$OUT" "did not finish within 45 seconds"
-HUNG_PID=$(cat "$WORK/hung-browser.pid" 2>/dev/null)
-n=0
-while kill -0 "${HUNG_PID:-0}" 2>/dev/null && [ "$n" -lt 20 ]; do
-	sleep 0.2
-	n=$((n + 1))
-done
-check "that browser had started" test -n "$HUNG_PID"
-check_not "and was stopped, although it would not stop when asked" kill -0 "${HUNG_PID:-0}"
+check "that browser was stopped, although it would not stop when asked" gone "$WORK/hung-browser.pid"
+# One that prints its result and then never ends (as Chrome did the first time it was ever run on
+# one test Mac): the result counts, the browser is stopped, and nobody waits 45 seconds for it.
+LINGER="$WORK/browser-lingers"
+printf '#!/bin/sh\necho $$ >"%s"\ntrap "" TERM\necho "<html lang=\\"en\\" data-selftest=\\"pass\\"><body></body></html>"\nexec "%s" 600\n' "$WORK/lingering-browser.pid" "$(command -v sleep)" >"$LINGER"
+chmod +x "$LINGER"
+T0=$(date +%s)
+OUT=$(HOME="$H" PETAL_BROWSER="$LINGER" "$L" --selftest 2>&1)
+same "--selftest takes the result of a browser that prints it and then never ends" "$?" 0
+same "as a pass" "$OUT" "passed"
+check "without waiting out the 45 seconds" test "$(($(date +%s) - T0))" -lt 30
+check "and that browser was stopped too" gone "$WORK/lingering-browser.pid"
 same "--which names the browser" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
 # the browser that runs the checks must not be able to leave files in the real home folder
 ENVB="$WORK/browser-env"
