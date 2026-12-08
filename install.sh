@@ -25,9 +25,9 @@ set -eu
 REPO="adhabnr-ux/FLOWER-ALTS"
 
 # ---- pinned by build/pin.mjs: the exact release this installer accepts (do not edit by hand) ----
-PETAL_VERSION="1.0.1"
-PETAL_REF="82e00407b5e647c563aa94229b9f22b32e974a33"
-SHA_HTML="830eb6ccd0495d9b40a76a55cb365bbe0aeeba4f732a299e39d5cae6f2c36766"
+PETAL_VERSION="1.0.2"
+PETAL_REF="1c5bac0281891712e50a1d7d2aa01997ec18d882"
+SHA_HTML="9a5b64babed5562ef175fd3dabc1ed7c4a310eb98564a16a3c5a573f9ff4027f"
 SHA_ICNS="566997ac4fd0f68a51aaf48a2795fa2822c83ee23c805a834e2d6960ab16a560"
 SHA_PNG="1f7023f61567bc7422b319e23528fbf722f249b6a39d54b6adf00f50fe05294f"
 # ---- end pinned ----

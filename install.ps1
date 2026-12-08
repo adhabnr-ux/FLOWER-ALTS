@@ -31,9 +31,9 @@
 	$Repo = 'adhabnr-ux/FLOWER-ALTS'
 
 	# ---- pinned by build/pin.mjs: the exact release this installer accepts (do not edit by hand) ----
-	$PetalVersion = '1.0.1'
-	$PetalRef = '82e00407b5e647c563aa94229b9f22b32e974a33'
-	$ShaHtml = '830eb6ccd0495d9b40a76a55cb365bbe0aeeba4f732a299e39d5cae6f2c36766'
+	$PetalVersion = '1.0.2'
+	$PetalRef = '1c5bac0281891712e50a1d7d2aa01997ec18d882'
+	$ShaHtml = '9a5b64babed5562ef175fd3dabc1ed7c4a310eb98564a16a3c5a573f9ff4027f'
 	$ShaIco = '67e747b4ae266d8d7a7a656cc6d4de74d6e9f29eef015b0fbfa9481aa7e091c3'
 	# ---- end pinned ----
 
