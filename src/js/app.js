@@ -1,6 +1,6 @@
 // Start-up and everything that spans screens: settings, saving, routing, importing, commands.
 
-import { h, clear, download, readFileText } from './dom.js';
+import { h, clear, download, readFileText, caretOffset } from './dom.js';
 import { debounce, isObject, uid } from './util.js';
 import { Doc, newRound, reidRound } from './model.js';
 import { getFormat } from './formats.js';
@@ -92,8 +92,15 @@ export class App {
 		window.addEventListener('hashchange', () => this.route());
 		document.addEventListener('visibilitychange', () => {
 			if (document.visibilityState === 'hidden') this.onHide();
+			else this.catchUp();
 		});
 		window.addEventListener('pagehide', () => this.onHide());
+		// Coming back to this window. Another one may have saved in the meantime, and a browser
+		// can drop the message that says so while a window sleeps in the background.
+		window.addEventListener('focus', () => this.catchUp());
+		window.addEventListener('pageshow', (e) => {
+			if (e.persisted) this.catchUp();
+		});
 		window.addEventListener('beforeunload', (e) => {
 			if (this.dirty && (this.saveFailed || this.store.kind === 'memory')) {
 				e.preventDefault();
@@ -351,18 +358,40 @@ export class App {
 		}
 	}
 
+	/**
+	 * This window is being looked at again: show whatever another window saved while it was away.
+	 * Unsaved work here always stays; saving it files the other window's version in History.
+	 */
+	catchUp() {
+		if (!this.store) return;
+		if (this.editor) {
+			if (this.saving) this.reloadWanted = true;
+			else if (!this.dirty) this.reloadFromStore();
+		} else if (this.library) this.library.refreshIfChanged();
+	}
+
 	/** Another window saved the round this one has open (and this one has nothing unsaved). */
 	async reloadFromStore() {
 		const editor = this.editor;
 		if (!editor) return;
-		const fresh = await this.store.getRound(editor.doc.id).catch(() => null);
+		const id = editor.doc.id;
+		// The index knows which revision is stored, so the usual answer ("nothing new") is cheap.
+		const stored = await this.store.roundRev(id).catch(() => null);
+		if (stored === null || this.editor !== editor || stored === (editor.doc.round.rev || 0)) return;
+		const fresh = await this.store.getRound(id).catch(() => null);
 		if (!fresh || this.editor !== editor || this.dirty || this.saving || fresh.rev === editor.doc.round.rev) return;
+		// Keep the caret in the cell it is in, if that cell is still there.
+		const grid = editor.grid;
+		const at = grid.focusedId;
+		const active = document.activeElement;
+		const offset = at && active && active.classList && active.classList.contains('cell-text') ? caretOffset(active) : null;
 		this.muted = true;
 		try {
-			editor.doc.replace(fresh);
+			editor.doc.replace(fresh, { keepFocus: true });
 		} finally {
 			this.muted = false;
 		}
+		if (at && grid.has(at)) grid.focusCell(at, offset === null ? 'end' : offset);
 		this.toast('Updated with changes made in another window.');
 	}
 

@@ -123,6 +123,36 @@ export function focusedText(page) {
 	return page.evaluate(() => (document.activeElement && document.activeElement.classList.contains('cell-text') ? document.activeElement.textContent : null));
 }
 
+/**
+ * Wait for something in a window that may be behind another one. Browsers pause animation
+ * frames there (Playwright's usual way of polling), so this polls on a timer instead.
+ */
+export function eventually(page, fn, arg = null, timeout = 10000) {
+	return page.waitForFunction(fn, arg, { polling: 100, timeout });
+}
+
+/**
+ * Wait for a window to show what another window saved. Returns 'live' if it followed by itself,
+ * or 'on return' if it caught up when it was looked at again (which is all a browser allows
+ * when it keeps windows of a local file apart from each other).
+ */
+export async function follows(page, fn, arg = null) {
+	try {
+		await eventually(page, fn, arg, 4000);
+		return 'live';
+	} catch {
+		await page.bringToFront();
+		await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+		await eventually(page, fn, arg, 8000);
+		return 'on return';
+	}
+}
+
+/** The name a download ends up with. WebKit on Linux swaps the spaces in it for underscores. */
+export function savedAs(name) {
+	return BROWSER === 'webkit' && process.platform === 'linux' ? name.replace(/ /g, '_') : name;
+}
+
 /** Wait for the autosave to finish. */
 export async function saved(page) {
 	await page.waitForFunction(() => {
@@ -172,7 +202,13 @@ export function serveSite() {
 	return new Promise((done) => {
 		server.listen(0, '127.0.0.1', () => {
 			const url = 'http://127.0.0.1:' + server.address().port + '/';
-			done({ url, close: () => new Promise((r) => server.close(r)) });
+			// Closing also drops connections a browser is keeping open, so "the site is gone" is immediate.
+			const close = () =>
+				new Promise((r) => {
+					server.close(() => r());
+					server.closeAllConnections();
+				});
+			done({ url, close });
 		});
 	});
 }

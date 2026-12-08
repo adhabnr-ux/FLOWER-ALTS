@@ -198,8 +198,10 @@ FILE="$DATA/app/petal.html"
 
 fail() {
 	printf 'petal: %s\n' "$1" >&2
+	# Started from the Dock or Finder there is no terminal to read that in, so say it in a window
+	# too. The window closes by itself after two minutes, so nothing is ever left waiting on it.
 	if [ "$OS" = mac ] && [ ! -t 2 ] && command -v osascript >/dev/null 2>&1; then
-		osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "Petal" buttons {"OK"} default button 1 with icon caution' -e 'end run' "$1" >/dev/null 2>&1
+		osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "Petal" buttons {"OK"} default button 1 with icon caution giving up after 120' -e 'end run' "$1" >/dev/null 2>&1
 	fi
 	exit 1
 }
@@ -276,11 +278,18 @@ find_browser() {
 selftest() {
 	[ -n "$BROWSER" ] || { echo "skipped (no Chrome, Edge, Brave or Chromium to run it in)"; return 2; }
 	st_tmp=$(mktemp -d "${TMPDIR:-/tmp}/petal-selftest.XXXXXXXX") || return 2
-	# A throwaway profile, and (on Linux) throwaway config and cache folders, so the check leaves
-	# nothing behind anywhere.
-	XDG_CONFIG_HOME="$st_tmp/config" XDG_CACHE_HOME="$st_tmp/cache" "$BROWSER" --headless=new --disable-gpu --disable-breakpad \
-		--no-first-run --no-default-browser-check --user-data-dir="$st_tmp/profile" \
-		--dump-dom "$URL#selftest" >"$st_tmp/dom" 2>/dev/null &
+	# A throwaway profile, so the check leaves nothing behind. On Linux a browser also keeps a few
+	# files in the home folder itself (certificate and file-type databases), so for this one run
+	# it is given a throwaway home as well.
+	(
+		if [ "$OS" = linux ]; then
+			mkdir -p "$st_tmp/home"
+			HOME="$st_tmp/home" XDG_CONFIG_HOME="$st_tmp/config" XDG_CACHE_HOME="$st_tmp/cache" XDG_DATA_HOME="$st_tmp/data"
+			export HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
+		fi
+		exec "$BROWSER" --headless=new --disable-gpu --disable-breakpad --no-first-run --no-default-browser-check \
+			--user-data-dir="$st_tmp/profile" --dump-dom "$URL#selftest" >"$st_tmp/dom" 2>/dev/null
+	) &
 	st_pid=$!
 	st_n=0
 	while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 45 ]; do
@@ -519,7 +528,8 @@ X-Petal-Installer=$REPO
 EOF
 	mv -f "$STAGE/petalflow.desktop" "$DESKTOP_DIR/petalflow.desktop"
 	chmod 644 "$DESKTOP_DIR/petalflow.desktop"
-	command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+	# (No update-desktop-database: menus notice a new entry by themselves, and that tool is only
+	# for file-type associations, which Petal does not make. It would leave a cache file behind.)
 	OPEN_HINT="your applications menu, \"Petal\"  (or run: $LAUNCHER)"
 	case ":${PATH:-}:" in
 		*":$BIN_DIR:"*) ;;

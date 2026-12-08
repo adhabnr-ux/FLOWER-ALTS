@@ -548,6 +548,7 @@ export class Editor {
 				this.lastFocus.clear();
 				this.syncFormat();
 				this.notesArea.value = this.round.notes;
+				this.updateDocTitle();
 				side = true;
 				pick = this.activeFlow;
 			} else if ((ev.t === 'ins' || ev.t === 'del' || ev.t === 'move') && ev.parent === ROOT) {
@@ -576,7 +577,7 @@ export class Editor {
 		}
 		if (side) this.renderSide();
 		if (change.focus && change.source !== 'edit') this.focusCell(change.focus, 'end');
-		else if (pick && change.source !== 'edit') {
+		else if (pick && change.source !== 'edit' && !change.keepFocus) {
 			const first = firstCell(this.doc, pick);
 			if (first) this.grid.focusCell(first, 'end');
 		}

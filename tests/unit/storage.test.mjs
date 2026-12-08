@@ -48,6 +48,14 @@ for (const [label, make] of [
 		assert.equal(picture(back, back.flows[0]), picture(round, round.flows[0]));
 		assert.equal(back.rev, 1);
 		assert.equal(await store.getRound('missing'), null);
+		// the stored revision can be asked for without loading the round (how a window notices
+		// that another one has saved)
+		assert.equal(await store.roundRev(round.id), 1);
+		await store.putRound(round);
+		assert.equal(await store.roundRev(round.id), 2);
+		assert.equal(await store.roundRev('missing'), null);
+		await store.deleteRound(round.id);
+		assert.equal(await store.roundRev(round.id), null, 'a round in the trash is not a stored round');
 	});
 
 	test(`${label}: a save from another window is kept in history, not lost`, async () => {

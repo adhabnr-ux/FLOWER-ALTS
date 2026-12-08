@@ -5,7 +5,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { session, open, newRound, picture, focusedText, modKey, saved, download, importText, closeBrowser, fixture } from './helpers.mjs';
+import { session, open, newRound, picture, focusedText, modKey, saved, download, importText, closeBrowser, fixture, eventually, follows, savedAs } from './helpers.mjs';
 import { fromFlower } from '../../src/js/flower.js';
 import { sanitizeRound } from '../../src/js/model.js';
 import { picture as modelPicture } from '../unit/helpers.mjs';
@@ -57,7 +57,7 @@ test('a Flower file opens with everything in place, and goes back out as a Flowe
 		// and back out: Flower gets the same flows, cells and formatting it wrote
 		await page.getByRole('button', { name: 'Export…' }).click();
 		const out = await download(s, () => page.getByRole('button', { name: /^Flower file/ }).click());
-		assert.equal(out.name, 'State finals R3.flower.json');
+		assert.equal(out.name, savedAs('State finals R3.flower.json'));
 		const again = JSON.parse(out.data.toString('utf8'));
 		assert.equal(again.version, 1);
 		assert.equal(flowerOutline(again), flowerOutline(flowerV1));
@@ -154,7 +154,7 @@ test('every export format downloads and holds the round', async () => {
 		assert.ok(sheetNames.includes('xl/workbook.xml') && sheetNames.includes('xl/worksheets/sheet2.xml'));
 
 		const zip = await download(s, () => option('CSV').click());
-		assert.match(zip.name, / csv\.zip$/);
+		assert.ok(zip.name.endsWith(savedAs(' csv.zip')), zip.name);
 		const zipText = zip.data.toString('utf8');
 		for (const name of names) assert.ok(zipText.includes(name.replace(/[:/]/g, '-') + '.csv') || zipText.includes('.csv'), 'one CSV per flow');
 
@@ -186,7 +186,7 @@ test('a share code carries a round to another computer', async () => {
 		const original = await picture(a.page);
 		await a.page.getByRole('button', { name: 'Share with a code or link' }).click();
 		const area = a.page.getByLabel('Share code');
-		await a.page.waitForFunction(() => /^petal[01]\./.test(document.querySelector('textarea[aria-label="Share code"]').value));
+		await a.page.waitForFunction(() => /^petal[01]\./.test(document.querySelector('textarea[aria-label="Share code"]')?.value ?? ''));
 		const code = await area.inputValue();
 		assert.match(code, /^petal[01]\.[A-Za-z0-9_-]+$/);
 
@@ -220,7 +220,7 @@ test('find walks the matches in this flow and in the whole round', async () => {
 		await page.locator('.cell-text').first().click();
 		await page.keyboard.press(`${mod}+f`);
 		await page.locator('.find-input').fill('zzzz-no-such');
-		await page.waitForFunction(() => /^(0|No)/.test(document.querySelector('.find-count').textContent));
+		await page.waitForFunction(() => /^(0|No)/.test(document.querySelector('.find-count')?.textContent ?? ''));
 		assert.equal(await page.locator('.cell.hit').count(), 0);
 
 		// pick a word that really is in the sample, from the second flow, to exercise round scope
@@ -233,7 +233,7 @@ test('find walks the matches in this flow and in the whole round', async () => {
 		await page.keyboard.press(`${mod}+f`);
 		await page.locator('.find-input').fill(word);
 		await page.locator('.findbar .chip').click(); // widen to every flow
-		await page.waitForFunction(() => /\d+ of \d+|\d+\/\d+/.test(document.querySelector('.find-count').textContent));
+		await page.waitForFunction(() => /\d+ of \d+|\d+\/\d+/.test(document.querySelector('.find-count')?.textContent ?? ''));
 		const seen = new Set();
 		for (let i = 0; i < 12; i++) {
 			await page.keyboard.press('Enter');
@@ -270,7 +270,7 @@ test('unanswered arguments are counted, shown and stepped through', async () => 
 		await kb.type('dropped two');
 		assert.equal(await picture(page), 'answered\n  the answer\ndropped one\ndropped two');
 		const chip = page.locator('.unanswered-chip');
-		await page.waitForFunction(() => /\d/.test(document.querySelector('.unanswered-chip').textContent));
+		await page.waitForFunction(() => /\d/.test(document.querySelector('.unanswered-chip')?.textContent ?? ''));
 		const before = Number((await chip.textContent()).match(/\d+/)[0]);
 		assert.ok(before >= 2, 'at least the two dropped arguments: ' + (await chip.textContent()));
 		await chip.click();
@@ -449,7 +449,7 @@ test('history brings back an earlier version, and keeps the one it replaced', as
 		const replaced = page.locator('dialog[open] .history-row', { hasText: 'Before restoring an earlier version' });
 		await replaced.first().waitFor();
 		await replaced.first().getByRole('button', { name: 'Restore' }).click();
-		await page.waitForFunction(() => document.querySelector('.cell-text').textContent.startsWith('version two'));
+		await page.waitForFunction(() => (document.querySelector('.cell-text')?.textContent ?? '').startsWith('version two'));
 		assert.equal(await picture(page), 'version two, which was a mistake');
 		await saved(page);
 		await page.reload();
@@ -516,7 +516,7 @@ test('timers count down, one at a time, and can be set by typing', async () => {
 		const start = await speech.locator('.timer-time').textContent();
 		assert.match(start, /^\d+:\d\d$/);
 		await page.keyboard.press('Alt+t');
-		await page.waitForFunction((t) => document.querySelector('.timer-speech .timer-time').textContent !== t, start, { timeout: 5000 });
+		await page.waitForFunction((t) => (document.querySelector('.timer-speech .timer-time')?.textContent ?? t) !== t, start, { timeout: 5000 });
 		assert.ok(await speech.evaluate((el) => el.classList.contains('running')));
 		assert.match(await page.title(), /^▶ \d+:\d\d 1AC/, 'the running clock shows in the window title');
 		assert.equal(await focusedText(page), '', 'starting a timer does not take the caret out of the flow');
@@ -549,7 +549,22 @@ test('timers count down, one at a time, and can be set by typing', async () => {
 	}
 });
 
-test('two windows on the same round never silently lose work', async () => {
+const CONFLICT = 'This round was also changed in another window';
+const firstCellIs = (want) => (document.querySelector('.cell-text')?.textContent ?? null) === want;
+const hasConflictNotice = (text) => [...document.querySelectorAll('.toast')].some((el) => el.textContent.includes(text));
+/** Where the caret is in the focused cell, as a character offset (null if no cell has it). */
+const caretIn = (page) =>
+	page.evaluate(() => {
+		const el = document.activeElement;
+		const sel = window.getSelection();
+		if (!el || !el.classList.contains('cell-text') || !sel || !sel.rangeCount) return null;
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		range.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+		return range.toString().length;
+	});
+
+test('two windows on the same round never silently lose work', async (t) => {
 	const s = await session();
 	const { page } = s;
 	try {
@@ -561,34 +576,152 @@ test('two windows on the same round never silently lose work', async () => {
 		await two.goto(page.url());
 		await two.waitForSelector('.editor .cell-text');
 		assert.equal(await picture(two), 'from window one');
+		// someone was reading in window two, caret after "from"
+		await two.locator('.cell-text').first().click();
+		await two.keyboard.press('Home');
+		for (let i = 0; i < 4; i++) await two.keyboard.press('ArrowRight');
+		assert.equal(await caretIn(two), 4);
 
-		// window two is idle: it follows what window one saves
+		// window two is idle: it follows what window one saves, and keeps its place
 		await page.bringToFront();
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('added in one');
 		await saved(page);
-		await two.waitForFunction(() => document.querySelectorAll('.cell-text').length === 2, null, { timeout: 8000 });
+		const how = await follows(two, () => document.querySelectorAll('.cell-text').length === 2);
+		t.diagnostic('an idle window followed the other one: ' + how);
 		assert.equal(await picture(two), 'from window one\nadded in one');
+		assert.equal(await focusedText(two), 'from window one', 'the caret stays in the cell it was in');
+		assert.equal(await caretIn(two), 4, 'and at the same place in it');
+		assert.equal(await two.locator('.toast', { hasText: CONFLICT }).count(), 0, 'following is not a conflict');
 
-		// both edit before either saves: the later save wins, the other version goes to History
-		await two.locator('.cell-text').first().click();
-		await two.keyboard.press('End');
+		// both edit before either saves: the later save wins and the other version goes to History
+		await page.bringToFront();
 		await page.locator('.cell-text').first().click();
 		await page.keyboard.press('End');
+		await two.bringToFront();
+		await two.locator('.cell-text').first().click();
+		await two.keyboard.press('End');
 		await two.keyboard.type('2');
+		await page.bringToFront();
 		await page.keyboard.type('1');
-		await page.getByText('This round was also changed in another window').waitFor();
+		// whichever saved second is told, and its words are the ones kept
+		const later = await Promise.any([page, two].map((p) => eventually(p, hasConflictNotice, CONFLICT, 20000).then(() => p)));
+		const earlier = later === page ? two : page;
+		const kept = later === page ? 'from window one1' : 'from window one2';
+		const filed = later === page ? 'from window one2' : 'from window one1';
+		t.diagnostic('the window that saved second: ' + (later === page ? 'one' : 'two'));
+		await later.bringToFront();
+		await saved(later);
+		assert.equal((await picture(later)).split('\n')[0], kept);
+		await follows(earlier, firstCellIs, kept);
+		assert.equal((await picture(earlier)).split('\n')[0], kept, 'both windows end up showing the same round');
+		assert.equal(await earlier.locator('.toast', { hasText: CONFLICT }).count(), 0, 'only one of them had a conflict');
+
+		// the words that lost are in History, one click away
+		await later.bringToFront();
+		await later.locator('.cell-text').first().click();
+		const mod = await modKey(later);
+		await later.keyboard.press(`${mod}+Shift+h`);
+		const row = later.locator('dialog[open] .history-row', { hasText: 'Saved from another window' });
+		await row.first().waitFor();
+		assert.equal(await row.count(), 1);
+		await row.first().getByRole('button', { name: 'Open as a copy' }).click();
+		await later.waitForFunction(() => /earlier version/.test(document.querySelector('.round-title')?.value ?? ''));
+		await later.waitForSelector('.editor .cell-text');
+		assert.equal((await picture(later)).split('\n')[0], filed, 'the other window’s words are still there to get back');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('a window that missed the news catches up when you come back to it, and never over unsaved work', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		await page.locator('.round-title').fill('Quarterfinal');
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.type('first');
 		await saved(page);
-		await two.waitForFunction(() => document.querySelector('.cell-text').textContent.endsWith('1'), null, { timeout: 8000 });
-		assert.equal((await picture(page)).split('\n')[0], 'from window one1');
-		assert.equal((await picture(two)).split('\n')[0], 'from window one1');
-		const mod = await modKey(page);
-		await page.keyboard.press(`${mod}+Shift+h`);
-		const row = page.locator('dialog[open] .history-row', { hasText: 'Saved from another window' });
+		const url = page.url();
+
+		// window two cannot hear other windows at all (as when a browser lets a background window sleep)
+		const two = await s.context.newPage();
+		await two.addInitScript(() => {
+			window.BroadcastChannel = undefined;
+		});
+		await two.goto(url);
+		await two.waitForSelector('.editor .cell-text');
+		assert.equal(await two.evaluate(() => typeof BroadcastChannel), 'undefined');
+
+		await page.bringToFront();
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('second');
+		await saved(page);
+		await new Promise((r) => setTimeout(r, 700));
+		assert.equal(await picture(two), 'first', 'nothing told window two');
+		// looking at window two again is enough
+		await two.bringToFront();
+		await two.evaluate(() => window.dispatchEvent(new Event('focus')));
+		await eventually(two, () => document.querySelectorAll('.cell-text').length === 2);
+		assert.equal(await picture(two), 'first\nsecond');
+		// and coming back when nothing has changed does nothing at all
+		const toasts = await two.locator('.toast').count();
+		await two.evaluate(() => {
+			window.dispatchEvent(new Event('focus'));
+			document.dispatchEvent(new Event('visibilitychange'));
+		});
+		await new Promise((r) => setTimeout(r, 400));
+		assert.equal(await two.locator('.toast').count(), toasts);
+		assert.equal(await picture(two), 'first\nsecond');
+
+		// unsaved words in the returning window are never replaced by what the other one saved.
+		// Window one renames the round and saves; window two, still in front, has not been told.
+		await page.locator('.round-title').fill('Semifinal');
+		await page.locator('.round-title').dispatchEvent('change');
+		await eventually(page, () => document.querySelector('.save-state')?.dataset.state === 'saved' && document.title.startsWith('Semifinal'));
+		assert.equal(await two.locator('.round-title').inputValue(), 'Quarterfinal');
+		await two.locator('.cell-text').first().click();
+		await two.keyboard.press('End');
+		await two.keyboard.type(' (mine)');
+		await two.evaluate(() => window.dispatchEvent(new Event('focus'))); // "came back" with unsaved words
+		assert.equal((await picture(two)).split('\n')[0], 'first (mine)');
+		await saved(two);
+		assert.equal(await picture(two), 'first (mine)\nsecond', 'what was typed here is what is kept');
+		assert.equal(await two.locator('.round-title').inputValue(), 'Quarterfinal');
+		await two.locator('.toast', { hasText: CONFLICT }).first().waitFor();
+		// and the version it replaced is in History, whole
+		await two.locator('.cell-text').first().click();
+		await two.keyboard.press(`${await modKey(two)}+Shift+h`);
+		const row = two.locator('dialog[open] .history-row', { hasText: 'Saved from another window' });
 		await row.first().waitFor();
 		await row.first().getByRole('button', { name: 'Open as a copy' }).click();
-		await page.waitForFunction(() => /earlier version/.test(document.querySelector('.round-title').value));
-		assert.equal((await picture(page)).split('\n')[0], 'from window one2', 'the other window’s words are still there to get back');
+		await two.waitForFunction(() => document.querySelector('.round-title')?.value === 'Semifinal (earlier version)');
+		await two.waitForSelector('.editor .cell-text');
+		assert.equal(await picture(two), 'first\nsecond');
+		assert.match(await two.title(), /^Semifinal \(earlier version\)/);
+
+		// the list of rounds catches up the same way
+		const three = await s.context.newPage();
+		await three.addInitScript(() => {
+			window.BroadcastChannel = undefined;
+		});
+		await three.goto(url.split('#')[0] + '#/');
+		await three.waitForSelector('.round-card');
+		const cards = await three.locator('.round-card').count();
+		await page.bringToFront();
+		await page.getByRole('button', { name: 'All rounds' }).click();
+		await page.waitForSelector('.round-card');
+		await newRound(page);
+		await page.keyboard.type('a brand new round');
+		await saved(page);
+		await three.bringToFront();
+		await three.evaluate(() => window.dispatchEvent(new Event('focus')));
+		await eventually(three, (n) => document.querySelectorAll('.round-card').length > n, cards);
 		assert.deepEqual(s.problems, []);
 	} finally {
 		await s.close();

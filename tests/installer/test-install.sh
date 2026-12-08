@@ -16,6 +16,15 @@ PASS=0
 FAIL=0
 case "$(uname -s)" in Darwin) OS=mac ;; *) OS=linux ;; esac
 
+# On a Mac the launcher reports a problem in a window as well as on the terminal. A stand-in for
+# osascript records what would be shown, so no test ever waits for someone to click a real one.
+FAKEBIN="$WORK/fakebin"
+mkdir -p "$FAKEBIN"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s"\n' "$WORK/dialog.txt" >"$FAKEBIN/osascript"
+chmod +x "$FAKEBIN/osascript"
+PATH="$FAKEBIN:$PATH"
+export PATH
+
 ok() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
 check() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else bad "$1" "command failed: ${*:2}"; fi; }
@@ -211,6 +220,20 @@ same "--selftest reports a failure with exit status 1" "$?" 1
 HOME="$H" PETAL_BROWSER="$MUTE" "$L" --selftest >/dev/null 2>&1
 same "--selftest is 'skipped' when the browser cannot run headless" "$?" 2
 same "--which names the browser" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
+# the browser that runs the checks must not be able to leave files in the real home folder
+ENVB="$WORK/browser-env"
+printf '#!/bin/sh\nprintf "%%s\\n" "$HOME" "${XDG_DATA_HOME:-}" >"%s"\necho "<html data-selftest=\\"pass\\"></html>"\n' "$WORK/selftest-env.txt" >"$ENVB"
+chmod +x "$ENVB"
+same "--selftest passes with a browser that looks at its surroundings" "$(HOME="$H" PETAL_BROWSER="$ENVB" "$L" --selftest 2>&1)" "passed"
+if [ "$(uname -s)" = Darwin ]; then
+	same "on a Mac the browser runs as usual (it keeps nothing in the home folder there)" "$(sed -n 1p "$WORK/selftest-env.txt")" "$H"
+else
+	ST_HOME=$(sed -n 1p "$WORK/selftest-env.txt")
+	ST_DATA=$(sed -n 2p "$WORK/selftest-env.txt")
+	check "on Linux the checks run with a throwaway home folder" test -n "$ST_HOME" -a "$ST_HOME" != "$H"
+	check "and a throwaway data folder" test -n "$ST_DATA" -a "$ST_DATA" != "$H/.local/share"
+	check_not "which is gone afterwards" test -e "$ST_HOME"
+fi
 # the browser used last time is remembered
 printf 'chrome|%s\n' "$GOOD" >"$D/browser"
 same "the browser used last time is used again" "$(HOME="$H" "$L" --which 2>&1)" "$GOOD"
@@ -218,9 +241,17 @@ contains "and keeps its own profile" "$(HOME="$H" PETAL_DRY_RUN=1 "$L" 2>&1)" "-
 printf 'chrome|%s\n' "$WORK/gone" >"$D/browser"
 check "a remembered browser that has gone away is not fatal" env HOME="$H" PETAL_DRY_RUN=1 "$L"
 rm -f "$D/app/petal.html"
+# Started from the Dock there is no terminal, so on a Mac the launcher also says it in a window.
+rm -f "$WORK/dialog.txt"
 OUT=$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" 2>&1 </dev/null)
 same "a missing app file is reported, not ignored" "$?" 1
 contains "with a message that says what to do" "$OUT" "Run the install command again"
+if [ "$(uname -s)" = Darwin ]; then
+	contains "on a Mac it is also shown in a window" "$(cat "$WORK/dialog.txt" 2>/dev/null)" "Run the install command again"
+	contains "which closes by itself, so nothing is left waiting" "$(cat "$WORK/dialog.txt" 2>/dev/null)" "giving up after"
+else
+	check_not "elsewhere no window is attempted" test -e "$WORK/dialog.txt"
+fi
 run_installer "$H" sh --purge >/dev/null 2>&1
 
 # With a real browser (CI machines have one), run Petal's own checks through the real launcher.

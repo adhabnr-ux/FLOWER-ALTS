@@ -184,6 +184,61 @@ try {
 	Same 'the published purge command succeeds' $r.Code 0
 	Check 'nothing of Petal''s is left' (-not (Test-Path -LiteralPath $Data))
 	Same 'the Flower folders are byte-for-byte unchanged' (Get-FlowerPrint) $before
+
+	# -------------------------------------------------------------------------------------
+	Section 'When GitHub''s file server cannot be reached (the mirror)'
+	# The installer names a second place to download from. Prove it: take a copy of the
+	# published installer, make raw.githubusercontent.com unreachable on this machine, install.
+	$pinned = ''
+	foreach ($line in [IO.File]::ReadAllLines((Join-Path $Root 'install.ps1'))) {
+		if ($line -match '^\s*\$PetalRef\s*=\s*''([0-9a-f]{40})''') { $pinned = $Matches[1] }
+	}
+	Check 'the installer names the commit it downloads from' ($pinned.Length -eq 40)
+	$tmp = Join-Path ([IO.Path]::GetTempPath()) ('petal-smoke-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+	New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+	$mirrorFile = Join-Path $tmp 'mirror.html'
+	$got = $false
+	for ($i = 0; $i -lt 8 -and -not $got; $i++) {
+		try { Invoke-WebRequest -Uri "https://cdn.jsdelivr.net/gh/adhabnr-ux/FLOWER-ALTS@$pinned/dist/petal.html" -OutFile $mirrorFile -UseBasicParsing -TimeoutSec 60; $got = $true } catch { Start-Sleep -Seconds 10 }
+	}
+	Same 'the mirror serves the release, byte for byte' (Sha $mirrorFile) $WantHtml
+
+	$copy = Join-Path $tmp 'install.ps1'
+	[IO.File]::WriteAllText($copy, [string](Invoke-RestMethod -Uri "$Raw/$Ref/install.ps1"))
+	$hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+	$original = $null
+	try {
+		$original = [IO.File]::ReadAllBytes($hosts)
+		Add-Content -LiteralPath $hosts -Value @('', '127.0.0.1 raw.githubusercontent.com # petal-smoke-test', '::1 raw.githubusercontent.com # petal-smoke-test') -Encoding ASCII -ErrorAction Stop
+	} catch {
+		$original = $null
+	}
+	if ($original) {
+		$env:PETAL_SMOKE_COPY = $copy
+		try {
+			$null = & ipconfig.exe /flushdns
+			$r = Invoke-Typed "`$null = Invoke-WebRequest -Uri '$Raw/$Ref/install.ps1' -UseBasicParsing -TimeoutSec 20" ''
+			Same 'GitHub''s file server is unreachable for this test' $r.Code 1
+			$r = Invoke-Typed 'Get-Content -Raw -LiteralPath $env:PETAL_SMOKE_COPY | Invoke-Expression' ''
+		} finally {
+			[IO.File]::WriteAllBytes($hosts, $original)
+			$null = & ipconfig.exe /flushdns
+		}
+		Same 'the published installer still installs' $r.Code 0
+		if ($r.Code -ne 0) { $r.Out -split "`n" | ForEach-Object { Write-Host "        | $_" } }
+		Same 'and what it installed is the verified release' (Sha $Html) $WantHtml
+		$again = Invoke-Typed "`$null = Invoke-WebRequest -Uri '$Raw/$Ref/install.ps1' -UseBasicParsing -TimeoutSec 60" ''
+		Same 'GitHub''s file server is reachable again' $again.Code 0
+		$null = Stop-Petal
+		$r = Invoke-Typed 'Get-Content -Raw -LiteralPath $env:PETAL_SMOKE_COPY | Invoke-Expression' 'purge'
+		Same 'and it uninstalls cleanly' $r.Code 0
+		Check 'nothing of Petal''s is left' (-not (Test-Path -LiteralPath $Data))
+		$env:PETAL_SMOKE_COPY = $null
+	} else {
+		Write-Host '  skip  cannot change name lookups on this machine, so only the mirror itself was checked'
+	}
+	Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+	Same 'the Flower folders are byte-for-byte unchanged' (Get-FlowerPrint) $before
 } finally {
 	$null = Stop-Petal
 	foreach ($dir in $Flower) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }

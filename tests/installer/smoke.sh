@@ -5,6 +5,7 @@
 #
 #   CI=1 bash tests/installer/smoke.sh
 #   PETAL_SMOKE_REF=<commit>   test the installer at that commit instead of HEAD (the default branch)
+#   PETAL_SMOKE_DIAG=<folder>  where to leave a screenshot and logs if opening the app fails
 
 set -u
 if [ -z "${CI:-}" ]; then
@@ -69,7 +70,20 @@ flower_print() {
 	IFS=$OLD_IFS
 }
 BEFORE=$(flower_print)
+HOSTS_TAG='petal-smoke-test'
+unblock_github() {
+	grep -q "$HOSTS_TAG" /etc/hosts 2>/dev/null || return 0
+	if [ "$OS" = mac ]; then
+		sudo -n sed -i '' "/$HOSTS_TAG/d" /etc/hosts
+		sudo -n dscacheutil -flushcache >/dev/null 2>&1
+		sudo -n killall -HUP mDNSResponder >/dev/null 2>&1
+	else
+		sudo -n sed -i "/$HOSTS_TAG/d" /etc/hosts
+	fi
+	return 0
+}
 cleanup() {
+	unblock_github
 	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
 	OLD_IFS=$IFS
 	IFS='|'
@@ -124,6 +138,48 @@ contains "and names the release" "$OUT" "is exactly release"
 # ---------------------------------------------------------------------------------------------
 section "Opening the installed app for real"
 opened_db() { find "$DATA/profiles" -path '*/IndexedDB/*' 2>/dev/null | head -n 1; }
+# What the machine looked like when the app did not come up: printed here, and (with
+# PETAL_SMOKE_DIAG) a screenshot and logs are left for the CI run to keep.
+diagnose() {
+	{
+		echo "browser: $("$WHICH" --version 2>&1 | head -n 1)"
+		echo "system: $(uname -srm) $(sw_vers -productVersion 2>/dev/null)"
+		echo "processes:"
+		ps axo pid,ppid,etime,command | grep -e 'user-data-dir' -e '[Pp]etal' | grep -v -e grep -e smoke.sh | cut -c1-300 | head -n 30
+		echo "Petal's folder:"
+		find "$DATA" -maxdepth 4 2>/dev/null | head -n 80
+	} | sed 's/^/        | /'
+	[ -n "${PETAL_SMOKE_DIAG:-}" ] || return 0
+	mkdir -p "$PETAL_SMOKE_DIAG"
+	if [ "$OS" = mac ]; then
+		screencapture -x "$PETAL_SMOKE_DIAG/screen.png" >/dev/null 2>&1
+		log show --last 4m --style compact --predicate '(process == "Google Chrome") OR (process == "open") OR (process == "petal") OR (eventMessage CONTAINS[c] "petal")' 2>/dev/null | tail -n 300 >"$PETAL_SMOKE_DIAG/system.log"
+	fi
+	# Does the same browser show the page when it is started directly, with its own log switched on?
+	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1
+	sleep 2
+	dg_url=$(PETAL_DRY_RUN=1 "$LAUNCHER" 2>/dev/null | sed -n 's/^--app=//p')
+	dg_dir=$(mktemp -d "${TMPDIR:-/tmp}/petal-diag.XXXXXX")
+	if [ "$OS" = mac ]; then
+		"$WHICH" "--app=$dg_url" "--user-data-dir=$dg_dir" --no-first-run --no-default-browser-check --enable-logging=stderr >"$PETAL_SMOKE_DIAG/direct.log" 2>&1 &
+	else
+		xvfb-run -a "$WHICH" "--app=$dg_url" "--user-data-dir=$dg_dir" --no-first-run --no-default-browser-check --enable-logging=stderr >"$PETAL_SMOKE_DIAG/direct.log" 2>&1 &
+	fi
+	dg_n=0
+	while [ -z "$(find "$dg_dir" -path '*/IndexedDB/*' 2>/dev/null | head -n 1)" ] && [ "$dg_n" -lt 45 ]; do
+		sleep 1
+		dg_n=$((dg_n + 1))
+	done
+	{
+		echo "started directly instead: storage after ${dg_n}s: $(find "$dg_dir" -path '*/IndexedDB/*' 2>/dev/null | head -n 1)"
+		find "$dg_dir" -maxdepth 3 2>/dev/null | head -n 60
+	} | sed 's/^/        | /'
+	[ "$OS" = mac ] && screencapture -x "$PETAL_SMOKE_DIAG/screen-direct.png" >/dev/null 2>&1
+	pkill -f -- "--user-data-dir=$dg_dir" >/dev/null 2>&1
+	sleep 1
+	rm -rf "$dg_dir"
+	return 0
+}
 if [ "$WHICH" = "the default browser" ]; then
 	printf '  skip  no Chrome, Edge, Brave or Chromium on this machine\n'
 else
@@ -138,7 +194,12 @@ else
 		n=$((n + 1))
 	done
 	check "Petal's window opened (a browser is running on Petal's own profile)" pgrep -f -- "--user-data-dir=$DATA/profiles"
-	if [ -n "$(opened_db)" ]; then ok "the app started and opened its storage there (after ${n}s)"; else bad "the app started and opened its storage" "nothing appeared under $DATA/profiles/*/IndexedDB"; fi
+	if [ -n "$(opened_db)" ]; then
+		ok "the app started and opened its storage there (after ${n}s)"
+	else
+		bad "the app started and opened its storage" "nothing appeared under $DATA/profiles/*/IndexedDB"
+		diagnose
+	fi
 	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
 	sleep 3
 fi
@@ -158,6 +219,43 @@ same "the rounds are kept" "$(cat "$DATA/profiles/smoke/rounds" 2>/dev/null)" "m
 OUT=$(sh -c "$PLAIN -s -- --purge" 2>&1)
 same "the published purge command succeeds" "$?" 0
 check_not "nothing of Petal's is left" test -e "$DATA"
+same "the Flower folders are byte-for-byte unchanged" "$(flower_print)" "$BEFORE"
+
+# ---------------------------------------------------------------------------------------------
+section "When GitHub's file server cannot be reached (the mirror)"
+# The installer names a second place to download from. Prove it: take a copy of the published
+# installer, make raw.githubusercontent.com unreachable on this machine, and install.
+MIRROR_REF=$(sed -n 's/^PETAL_REF="\(.*\)"$/\1/p' "$ROOT/install.sh")
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/petal-smoke.XXXXXX")
+n=0
+until curl -fsSL --max-time 60 -o "$TMPD/mirror.html" "https://cdn.jsdelivr.net/gh/adhabnr-ux/FLOWER-ALTS@$MIRROR_REF/dist/petal.html"; do
+	n=$((n + 1))
+	[ "$n" -ge 8 ] && break
+	sleep 10
+done
+same "the mirror serves the release, byte for byte" "$(sha "$TMPD/mirror.html" 2>/dev/null)" "$WANT_HTML"
+if curl -fsSL -o "$TMPD/install.sh" "$RAW/$REF/install.sh" && sudo -n true 2>/dev/null; then
+	printf '127.0.0.1 raw.githubusercontent.com # %s\n::1 raw.githubusercontent.com # %s\n' "$HOSTS_TAG" "$HOSTS_TAG" | sudo -n tee -a /etc/hosts >/dev/null
+	if [ "$OS" = mac ]; then
+		sudo -n dscacheutil -flushcache >/dev/null 2>&1
+		sudo -n killall -HUP mDNSResponder >/dev/null 2>&1
+		sleep 2
+	fi
+	check_not "GitHub's file server is unreachable for this test" curl -fsSL --max-time 20 -o /dev/null "$RAW/$REF/install.sh"
+	OUT=$(sh "$TMPD/install.sh" 2>&1)
+	RC=$?
+	unblock_github
+	same "the published installer still installs" "$RC" 0
+	same "and what it installed is the verified release" "$(sha "$DATA/app/petal.html" 2>/dev/null)" "$WANT_HTML"
+	[ "$RC" -eq 0 ] || printf '%s\n' "$OUT" | sed 's/^/        | /'
+	check "GitHub's file server is reachable again" curl -fsSL --max-time 60 -o /dev/null "$RAW/$REF/install.sh"
+	OUT=$(sh "$TMPD/install.sh" --purge 2>&1)
+	same "and it uninstalls cleanly" "$?" 0
+	check_not "nothing of Petal's is left" test -e "$DATA"
+else
+	printf '  skip  cannot change name lookups on this machine, so only the mirror itself was checked\n'
+fi
+rm -rf "$TMPD"
 same "the Flower folders are byte-for-byte unchanged" "$(flower_print)" "$BEFORE"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

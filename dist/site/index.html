@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-xy4AWUgK0X9Rtnp9wrbY36dUrbbAN5zYxJ2i3/mHGlI='; style-src 'sha256-Yts6wIZdYDC5DkbYicfAGOeTvWf+w6+uYiIbaVuQCvU='; img-src data: blob:; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types petal">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WloWnxVBX7VhCUB8l/4x2grzfvAz9vPLywaB3SX4Pnw='; style-src 'sha256-Yts6wIZdYDC5DkbYicfAGOeTvWf+w6+uYiIbaVuQCvU='; img-src data: blob:; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types petal">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
@@ -1764,7 +1764,7 @@ margin: 10mm;
 <body>
 <div id="app"><p class="boot">Starting Petal…</p></div>
 <noscript><p class="boot">Petal needs JavaScript to run. It is a single self-contained page and makes no network requests.</p></noscript>
-<script>/*! Petal 1.0.0 (ee6ae562df) | GPL-3.0-only | github.com/adhabnr-ux/FLOWER-ALTS */
+<script>/*! Petal 1.0.1 (ba487d1f1c) | GPL-3.0-only | github.com/adhabnr-ux/FLOWER-ALTS */
 (function () {
 'use strict';
 const __m = Object.create(null);
@@ -2657,12 +2657,12 @@ events.push(result.event);
 }
 return { events, inverses };
 }
-replace(round) {
+replace(round, opts = {}) {
 this.pending = null;
 this.round = round;
 this.undoStack.length = 0;
 this.redoStack.length = 0;
-this.emit({ source: 'replace', events: [{ t: 'replace' }], focus: null });
+this.emit({ source: 'replace', events: [{ t: 'replace' }], focus: null, keepFocus: !!opts.keepFocus });
 }
 }
 function str(value, max) {
@@ -3606,6 +3606,10 @@ this.fallbackReason = '';
 }
 async listRounds() {
 return (await this.b.getAll('index')).filter((e) => isObject(e) && typeof e.id === 'string');
+}
+async roundRev(id) {
+const entry = await this.b.get('index', id);
+return isObject(entry) && Number.isInteger(entry.rev) ? entry.rev : null;
 }
 async getRound(id) {
 const raw = await this.b.get('rounds', id);
@@ -5115,6 +5119,16 @@ this.app.toast('Could not read saved rounds: ' + (err && err.message ? err.messa
 this.render();
 if (this.query) this.deepSearch();
 }
+async refreshIfChanged() {
+const mark = (entries) => entries.map((e) => e.id + ':' + e.rev).sort().join(' ');
+let stored;
+try {
+stored = await this.app.store.listRounds();
+} catch {
+return; // the next real reload will say what is wrong
+}
+if (mark(stored) !== mark(this.entries || [])) await this.reload();
+}
 setQuery(query) {
 this.query = query.trim();
 this.deep.clear();
@@ -6415,6 +6429,14 @@ this.go(target, 'start');
 }
 return;
 }
+if ((key === 'Home' || key === 'End') && IS_MAC && !anyMod && !e.altKey) {
+const selection = window.getSelection();
+if (selection && typeof selection.modify === 'function') {
+stop();
+selection.modify(e.shiftKey ? 'extend' : 'move', key === 'Home' ? 'backward' : 'forward', 'lineboundary');
+}
+return;
+}
 if (key === 'Backspace') {
 if (mod && !e.altKey && !e.shiftKey) {
 stop();
@@ -7265,6 +7287,7 @@ this.activeFlow = this.round.flows.includes(this.activeFlow) ? this.activeFlow :
 this.lastFocus.clear();
 this.syncFormat();
 this.notesArea.value = this.round.notes;
+this.updateDocTitle();
 side = true;
 pick = this.activeFlow;
 } else if ((ev.t === 'ins' || ev.t === 'del' || ev.t === 'move') && ev.parent === ROOT) {
@@ -7293,7 +7316,7 @@ this.grid.applyChange(change);
 }
 if (side) this.renderSide();
 if (change.focus && change.source !== 'edit') this.focusCell(change.focus, 'end');
-else if (pick && change.source !== 'edit') {
+else if (pick && change.source !== 'edit' && !change.keepFocus) {
 const first = firstCell(this.doc, pick);
 if (first) this.grid.focusCell(first, 'end');
 }
@@ -7487,8 +7510,8 @@ const { cellsBeyond, setColumns } = __m['./commands.js'];
 const { settingRange, settingsFile, defaultSettings } = __m['./settings.js'];
 const { MAX_IMPORT_BYTES } = __m['./importer.js'];
 const { openDialog, confirmDialog, toast, field, checkbox, select, keyLabel } = __m['./ui.js'];
-const APP_VERSION = '1.0.0';
-const APP_BUILD = 'ee6ae562df';
+const APP_VERSION = '1.0.1';
+const APP_BUILD = 'ba487d1f1c';
 const REPO_URL = 'https://github.com/adhabnr-ux/FLOWER-ALTS';
 function pickFlows(round, flowIds) {
 const out = clone(round);
@@ -7979,6 +8002,7 @@ const CELL_KEYS = [
 ['Tab / Shift+Tab', 'Next / previous cell in the group'],
 ['Up / Down', 'Move along the speech (column)'],
 ['Left / Right', 'To the argument being answered / to its first response'],
+['Home / End', 'Start / end of the line (on a Mac too)'],
 ['Mod+E', 'Extend the argument through the next speech'],
 ['Mod+B', 'Bold'],
 ['Mod+Shift+X', 'Cross out'],
@@ -8498,7 +8522,7 @@ __m['./selftest.js'] = { runSelfTest };
 })();
 // ---- app.js
 (function () {
-const { h, clear, download, readFileText } = __m['./dom.js'];
+const { h, clear, download, readFileText, caretOffset } = __m['./dom.js'];
 const { debounce, isObject, uid } = __m['./util.js'];
 const { Doc, newRound, reidRound } = __m['./model.js'];
 const { getFormat } = __m['./formats.js'];
@@ -8575,8 +8599,13 @@ document.addEventListener('keydown', (e) => this.onKeyDown(e));
 window.addEventListener('hashchange', () => this.route());
 document.addEventListener('visibilitychange', () => {
 if (document.visibilityState === 'hidden') this.onHide();
+else this.catchUp();
 });
 window.addEventListener('pagehide', () => this.onHide());
+window.addEventListener('focus', () => this.catchUp());
+window.addEventListener('pageshow', (e) => {
+if (e.persisted) this.catchUp();
+});
 window.addEventListener('beforeunload', (e) => {
 if (this.dirty && (this.saveFailed || this.store.kind === 'memory')) {
 e.preventDefault();
@@ -8802,17 +8831,32 @@ this.channel.postMessage({ ...message, from: this.tabId });
 } catch {
 }
 }
+catchUp() {
+if (!this.store) return;
+if (this.editor) {
+if (this.saving) this.reloadWanted = true;
+else if (!this.dirty) this.reloadFromStore();
+} else if (this.library) this.library.refreshIfChanged();
+}
 async reloadFromStore() {
 const editor = this.editor;
 if (!editor) return;
-const fresh = await this.store.getRound(editor.doc.id).catch(() => null);
+const id = editor.doc.id;
+const stored = await this.store.roundRev(id).catch(() => null);
+if (stored === null || this.editor !== editor || stored === (editor.doc.round.rev || 0)) return;
+const fresh = await this.store.getRound(id).catch(() => null);
 if (!fresh || this.editor !== editor || this.dirty || this.saving || fresh.rev === editor.doc.round.rev) return;
+const grid = editor.grid;
+const at = grid.focusedId;
+const active = document.activeElement;
+const offset = at && active && active.classList && active.classList.contains('cell-text') ? caretOffset(active) : null;
 this.muted = true;
 try {
-editor.doc.replace(fresh);
+editor.doc.replace(fresh, { keepFocus: true });
 } finally {
 this.muted = false;
 }
+if (at && grid.has(at)) grid.focusCell(at, offset === null ? 'end' : offset);
 this.toast('Updated with changes made in another window.');
 }
 onKeyDown(e) {

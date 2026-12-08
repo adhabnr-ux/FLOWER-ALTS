@@ -313,6 +313,12 @@ export class Store {
 		return (await this.b.getAll('index')).filter((e) => isObject(e) && typeof e.id === 'string');
 	}
 
+	/** The revision of a round as it is stored now, or null if it is not stored. Cheap: reads the index only. */
+	async roundRev(id) {
+		const entry = await this.b.get('index', id);
+		return isObject(entry) && Number.isInteger(entry.rev) ? entry.rev : null;
+	}
+
 	async getRound(id) {
 		const raw = await this.b.get('rounds', id);
 		if (!raw) return null;

@@ -537,6 +537,7 @@ export const CELL_KEYS = [
 	['Tab / Shift+Tab', 'Next / previous cell in the group'],
 	['Up / Down', 'Move along the speech (column)'],
 	['Left / Right', 'To the argument being answered / to its first response'],
+	['Home / End', 'Start / end of the line (on a Mac too)'],
 	['Mod+E', 'Extend the argument through the next speech'],
 	['Mod+B', 'Bold'],
 	['Mod+Shift+X', 'Cross out'],

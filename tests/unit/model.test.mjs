@@ -275,3 +275,22 @@ test('meta operations are undoable', () => {
 	assert.equal(doc.round.title, 'before');
 	assert.equal(doc.round.meta.judge, '');
 });
+
+test('replace swaps in a whole round, forgets undo history, and can leave the caret alone', () => {
+	const { doc, ids } = sample();
+	doc.apply({ op: 'set', id: ids.a1, props: { text: 'edited' } });
+	doc.editText(ids.a2, 'half-typed');
+	const seen = [];
+	doc.on((change) => seen.push(change));
+	const other = sample().round;
+	doc.replace(other);
+	assert.equal(doc.round, other);
+	assert.equal(doc.canUndo(), false, 'undo cannot reach into the round that was replaced');
+	assert.equal(doc.canRedo(), false);
+	doc.commit(); // the half-typed edit belonged to the old round: nothing to record
+	assert.equal(doc.canUndo(), false);
+	assert.deepEqual(seen.map((c) => [c.source, c.events[0].t, c.keepFocus]), [['replace', 'replace', false]]);
+	// catching up with another window must not pull the caret to the first cell
+	doc.replace(sample().round, { keepFocus: true });
+	assert.equal(seen[1].keepFocus, true);
+});

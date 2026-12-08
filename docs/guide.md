@@ -13,7 +13,7 @@ A short tour. Every key below is written for Windows, Linux and ChromeOS; on a M
    - `Enter` moves to the next argument, and makes a new one at the end.
    - `Shift+Enter` responds to the argument you are on, in the next speech's column.
    - `Tab` and the arrow keys move around. `←` goes to the argument being answered, `→` to its
-     first response.
+     first response. `Home` and `End` go to the ends of the line you are typing, on a Mac too.
    - `Ctrl+E` extends an argument through the next speech with an arrow.
    - `Ctrl+B` bold, `Ctrl+Shift+X` cross out, `Alt+1` `Alt+2` `Alt+3` highlight, `Alt+0` clear.
 4. That is all there is to saving: the bottom of the window says **Saved on this device** a
@@ -86,6 +86,9 @@ back to.
   a normal window.
 - **A round looks old**: open **History**; the newest version is at the top. If the same round
   was open in two windows, the other window's version is there too.
+- **The same round in two windows**: each window shows what the other saves, at the latest when
+  you come back to it. If both had unsaved changes, the one saved last is kept, a notice says
+  so, and the other is in History under "Saved from another window".
 - **The installed app will not open**: run the install command again. It repairs the app and
   leaves your rounds alone.
 - Anything else: <https://github.com/adhabnr-ux/FLOWER-ALTS/issues>.

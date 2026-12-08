@@ -81,8 +81,29 @@
 		}
 	}
 
+	# SHA-256 of a file as 64 lower-case hex characters, or '' if this computer will not compute
+	# one. Get-FileHash is missing or unusable in some sessions (a Windows PowerShell started from
+	# PowerShell 7, some locked-down setups), so Windows' own certutil is the second way.
 	function Get-Sha256($Path) {
-		return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
+		try {
+			$hash = "$((Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash)".ToLower()
+			if ($hash -cmatch '^[0-9a-f]{64}$') { return $hash }
+		} catch { }
+		try {
+			$root = $env:SystemRoot
+			if (-not $root) { $root = $env:windir }
+			if ($root) {
+				$certutil = Join-Path $root 'System32\certutil.exe'
+				if (Test-Path -LiteralPath $certutil -PathType Leaf) {
+					foreach ($line in @(& $certutil -hashfile $Path SHA256)) {
+						# the hash is on a line of its own; very old Windows spaces the bytes out
+						$hex = ("$line" -replace '\s', '').ToLower()
+						if ($hex -cmatch '^[0-9a-f]{64}$') { return $hex }
+					}
+				}
+			}
+		} catch { }
+		return ''
 	}
 
 	function Get-Verified($Name, $Sha, $Dest) {
@@ -113,9 +134,16 @@
 			} catch {
 				continue
 			}
-			if ((Test-Path -LiteralPath $Dest) -and ((Get-Sha256 $Dest) -eq $Sha)) { return }
+			if (Test-Path -LiteralPath $Dest) {
+				$got = Get-Sha256 $Dest
+				if ($got -eq $Sha) { return }
+				Remove-Item -LiteralPath $Dest -Force
+				if (-not $got) {
+					# Never install what could not be checked.
+					throw "Petal was not installed: this computer would not compute a SHA-256 checksum, so the download could not be verified. Nothing on this computer was changed. The web edition in the README needs no install."
+				}
+			}
 			Write-Warning "A download did not match its checksum and was thrown away: $source"
-			if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force }
 		}
 		throw "Petal was not installed: could not download a correct copy of $Name. Check the connection (a school or office network may block GitHub) and try again, or use the web edition from the README. Nothing on this computer was changed."
 	}
@@ -423,6 +451,7 @@
 		if (-not (Test-Path -LiteralPath $HtmlPath)) { throw 'Petal is not installed for this user.' }
 		if (-not $ShaHtml) { throw 'This copy of the installer carries no checksums.' }
 		$got = Get-Sha256 $HtmlPath
+		if (-not $got) { throw 'This computer would not compute a SHA-256 checksum, so the installed copy could not be checked.' }
 		if ($got -eq $ShaHtml) {
 			Say "OK: the installed Petal is exactly release $PetalVersion."
 			Say "    sha256 $got"

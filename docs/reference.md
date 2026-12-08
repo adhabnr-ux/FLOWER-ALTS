@@ -19,6 +19,7 @@ command is in the command palette, `Ctrl+K` (`⌘K`), where you can type a few l
 | `⇥` or `⇧⇥` | `Tab` or `Shift+Tab` | Next / previous cell in the group |
 | `↑` or `↓` | `↑` or `↓` | Move along the speech (column) |
 | `←` or `→` | `←` or `→` | To the argument being answered / to its first response |
+| `Home` or `End` | `Home` or `End` | Start / end of the line (on a Mac too) |
 | `⌘E` | `Ctrl+E` | Extend the argument through the next speech |
 | `⌘B` | `Ctrl+B` | Bold |
 | `⌘⇧X` | `Ctrl+Shift+X` | Cross out |

@@ -22,6 +22,7 @@ jobs:
   unit:
     name: Unit tests and release checks (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +50,7 @@ jobs:
   browsers:
     name: Browser tests (${{ matrix.browser }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -76,10 +78,12 @@ jobs:
   installer-unix:
     name: Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04, macos-latest, macos-15-intel]
+        # macos-latest and macos-15 are Apple Silicon; macos-15-intel is an Intel Mac
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - name: More shells to test under
@@ -96,6 +100,7 @@ jobs:
   installer-windows:
     name: Installer (Windows, ${{ matrix.shell }})
     runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -117,10 +122,11 @@ jobs:
     name: Published command (${{ matrix.os }})
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - name: More shells to test under
@@ -131,11 +137,21 @@ jobs:
         env:
           # A push is tested at its own commit; the weekly and manual runs test what people get.
           PETAL_SMOKE_REF: ${{ (github.event_name == 'push' && github.sha) || 'HEAD' }}
+          PETAL_SMOKE_DIAG: ${{ runner.temp }}/petal-diagnostics
+      - name: Keep the screenshot and logs if the app did not open
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/petal-diagnostics
+          if-no-files-found: ignore
+          retention-days: 7
 
   published-windows:
     name: Published command (Windows, ${{ matrix.shell }})
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

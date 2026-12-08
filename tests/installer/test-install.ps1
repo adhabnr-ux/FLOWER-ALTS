@@ -381,6 +381,37 @@ try {
 	Has 'the action applies to one run only' $r.Out 'ACTION-CLEARED'
 
 	# -----------------------------------------------------------------------------------------
+	Section 'A session where Get-FileHash does not work (such as Windows PowerShell started from PowerShell 7)'
+	$sb = New-Sandbox 'nohash'
+	$before = Get-FlowerPrint $sb
+	$noHash = 'function global:Get-FileHash { throw ''Get-FileHash is not available in this session'' }; '
+	$r = Invoke-Petal $sb -Before ($noHash + 'try { $null = Get-FileHash -LiteralPath $env:PETAL_TEST_INSTALLER; Write-Output ''HASH-WORKS'' } catch { Write-Output ''HASH-BROKEN'' }; ')
+	Has 'the test really has no Get-FileHash' $r.Out 'HASH-BROKEN'
+	Same 'install succeeds, checking the download with certutil instead' $r.Code 0
+	Same 'the app file is the verified release' (Sha $sb.Html) $WantHtml
+	$r = Invoke-Petal $sb @{ PETAL_ACTION = 'check' } -Before $noHash
+	Same 'check works the same way' $r.Code 0
+	Has 'and confirms the release' $r.Out 'is exactly release'
+	$good = Get-Fingerprint $sb.App
+	$r = Invoke-Petal $sb -Before $noHash -Source $evil
+	Same 'a modified app file is still refused' $r.Code 1
+	Has 'for not matching its checksum' $r.Out 'did not match its checksum'
+	Same 'and the installed copy is unchanged' (Get-Fingerprint $sb.App) $good
+	$r = Invoke-Petal $sb @{ PETAL_ACTION = 'purge' }
+	Same 'Flower is untouched' (Get-FlowerPrint $sb) $before
+
+	# With no way at all to compute a checksum, Petal must refuse rather than install unchecked.
+	$sb = New-Sandbox 'nochecksum'
+	$before = Get-FlowerPrint $sb
+	$noTools = $noHash + '$env:SystemRoot = ''C:\petal-test-no-such-folder''; $env:windir = ''C:\petal-test-no-such-folder''; '
+	$r = Invoke-Petal $sb -Before $noTools
+	Same 'with no way to compute a checksum, the install is refused' $r.Code 1
+	Has 'and the reason is given' $r.Out 'could not be verified'
+	Check 'nothing was installed' (-not (Test-Path -LiteralPath $sb.Data))
+	Check 'no shortcut was made' ((-not (Test-Path -LiteralPath $sb.Lnk)) -and (-not (Test-Path -LiteralPath $sb.Url)))
+	Same 'and Flower is untouched' (Get-FlowerPrint $sb) $before
+
+	# -----------------------------------------------------------------------------------------
 	Section 'A download of the installer that is cut off does nothing'
 	$sb = New-Sandbox 'truncated'
 	$before = Get-FlowerPrint $sb

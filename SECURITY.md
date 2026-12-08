@@ -46,7 +46,9 @@ Excel or Sheets.
 
 - It downloads over HTTPS only, from this repository at an exact commit (with jsDelivr's mirror
   of the same commit as a fallback), and checks each file against a SHA-256 written in the
-  installer. A file that does not match is deleted and nothing is installed.
+  installer. A file that does not match is deleted and nothing is installed. If a computer has
+  no working way to compute a SHA-256 at all, nothing is installed either: an unchecked file is
+  never put in place.
 - Everything is downloaded and verified in a temporary folder first. Only then is anything put
   in place, so a failed or interrupted install leaves your computer as it was.
 - The whole script is wrapped so that a download of the *installer* that is cut off part-way
@@ -73,7 +75,8 @@ it to be byte-for-byte unchanged after every operation, including failed ones.
   release's checksum.
 - **Check the file by hand:** `dist/SHA256SUMS` lists the checksum of every released file.
   `shasum -a 256 petal.html` (Mac), `sha256sum petal.html` (Linux) or
-  `Get-FileHash petal.html` (Windows) must print the same value.
+  `Get-FileHash petal.html` or `certutil -hashfile petal.html SHA256` (Windows) must print the
+  same value.
 - **Rebuild it:** `npm ci && npm run build && npm run check`. The build is deterministic, so
   your `dist/petal.html` is identical to the published one.
 - **Watch it:** open your browser's developer tools on the Network tab while using Petal. After

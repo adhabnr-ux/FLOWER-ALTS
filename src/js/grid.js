@@ -581,6 +581,16 @@ export class FlowGrid {
 			}
 			return;
 		}
+		if ((key === 'Home' || key === 'End') && IS_MAC && !anyMod && !e.altKey) {
+			// A Mac scrolls the page on Home and End and leaves the caret where it was. In a cell
+			// they go to the ends of the line, as on every other computer (Shift selects).
+			const selection = window.getSelection();
+			if (selection && typeof selection.modify === 'function') {
+				stop();
+				selection.modify(e.shiftKey ? 'extend' : 'move', key === 'Home' ? 'backward' : 'forward', 'lineboundary');
+			}
+			return;
+		}
 		if (key === 'Backspace') {
 			if (mod && !e.altKey && !e.shiftKey) {
 				stop();

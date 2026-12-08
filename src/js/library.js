@@ -189,6 +189,18 @@ export class Library {
 		if (this.query) this.deepSearch();
 	}
 
+	/** Redraw only if another window changed the list, so coming back to this one disturbs nothing. */
+	async refreshIfChanged() {
+		const mark = (entries) => entries.map((e) => e.id + ':' + e.rev).sort().join(' ');
+		let stored;
+		try {
+			stored = await this.app.store.listRounds();
+		} catch {
+			return; // the next real reload will say what is wrong
+		}
+		if (mark(stored) !== mark(this.entries || [])) await this.reload();
+	}
+
 	setQuery(query) {
 		this.query = query.trim();
 		this.deep.clear();

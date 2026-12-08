@@ -514,13 +514,16 @@ export class Doc {
 		return { events, inverses };
 	}
 
-	/** Swap in a whole new round (import over the current one, restore a snapshot). Clears history. */
-	replace(round) {
+	/**
+	 * Swap in a whole new round (import over the current one, restore a snapshot, catch up with
+	 * another window). Clears history. opts.keepFocus: do not move the caret to the first cell.
+	 */
+	replace(round, opts = {}) {
 		this.pending = null;
 		this.round = round;
 		this.undoStack.length = 0;
 		this.redoStack.length = 0;
-		this.emit({ source: 'replace', events: [{ t: 'replace' }], focus: null });
+		this.emit({ source: 'replace', events: [{ t: 'replace' }], focus: null, keepFocus: !!opts.keepFocus });
 	}
 }
 

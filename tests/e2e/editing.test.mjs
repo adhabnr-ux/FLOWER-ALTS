@@ -95,6 +95,47 @@ test('Flower keyboard model: enter, respond, above, next-parent, tab, arrows', a
 	}
 });
 
+test('Home and End move within the cell, on a Mac keyboard too', async () => {
+	// A Mac's own behaviour for these keys is to scroll the page; Petal handles them itself there.
+	// Run as the browser is, and again with the browser saying it is on a Mac.
+	for (const asMac of [false, true]) {
+		const s = await session();
+		const { page } = s;
+		try {
+			if (asMac) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' }));
+			await open(page);
+			await newRound(page);
+			if (asMac) assert.equal(await modKey(page), 'Meta', 'the app sees a Mac');
+			const kb = page.keyboard;
+			await kb.type('middle');
+			await kb.press('Home');
+			await kb.type('start ');
+			assert.equal(await focusedText(page), 'start middle');
+			await kb.press('End');
+			await kb.type(' end');
+			assert.equal(await focusedText(page), 'start middle end');
+			// Shift selects to the end of the line; typing replaces the selection
+			await kb.press('Home');
+			for (let i = 0; i < 6; i++) await kb.press('ArrowRight');
+			await kb.press('Shift+End');
+			await kb.type('over');
+			assert.equal(await focusedText(page), 'start over');
+			await kb.press('Shift+Home');
+			await kb.type('all new');
+			assert.equal(await focusedText(page), 'all new');
+			// and at the start of the text, Left still goes to the argument being answered
+			await kb.press('Shift+Enter');
+			await kb.type('reply');
+			await kb.press('Home');
+			await kb.press('ArrowLeft');
+			assert.equal(await focusedText(page), 'all new');
+			assert.deepEqual(s.problems, []);
+		} finally {
+			await s.close();
+		}
+	}
+});
+
 test('formatting, extend, move, duplicate, delete, and exact undo/redo', async () => {
 	const s = await session();
 	const { page } = s;
@@ -249,13 +290,22 @@ const BROWSER_CLIPBOARD = process.env.PETAL_BROWSER && process.env.PETAL_BROWSER
 
 /** Dispatch a real paste event carrying the given text (and optionally an HTML flavour). */
 async function paste(page, text, html) {
-	await page.evaluate(
+	const carried = await page.evaluate(
 		([plain, rich]) => {
 			const data = new DataTransfer();
 			data.setData('text/plain', plain);
 			if (rich) data.setData('text/html', rich);
-			document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+			let event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+			if (!event.clipboardData || event.clipboardData.getData('text/plain') !== plain) {
+				// Firefox builds the clipboard itself, from the text handed to the constructor.
+				event = new ClipboardEvent('paste', { dataType: 'text/plain', data: plain, bubbles: true, cancelable: true });
+				if (rich && event.clipboardData) event.clipboardData.setData('text/html', rich);
+			}
+			const carried = event.clipboardData ? event.clipboardData.getData('text/plain') : null;
+			document.activeElement.dispatchEvent(event);
+			return carried;
 		},
 		[text, html || '']
 	);
+	assert.equal(carried, text, 'the test could put text on a paste event in this browser');
 }

@@ -2,7 +2,7 @@
 // The page is fetched fresh when the network is there (so updates arrive) and from the cache
 // when it is not. Only same-origin GET requests for Petal's own few files are handled.
 
-const CACHE = 'petal-ee6ae562df';
+const CACHE = 'petal-ba487d1f1c';
 const ASSETS = ['./', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', (event) => {

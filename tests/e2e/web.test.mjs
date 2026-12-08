@@ -5,7 +5,7 @@ import { test, after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { session, open, newRound, picture, saved, closeBrowser, serveSite, importText, download, modKey, BROWSER, DIST, FILE_URL } from './helpers.mjs';
+import { session, open, newRound, picture, saved, closeBrowser, serveSite, importText, download, modKey, eventually, BROWSER, DIST, FILE_URL } from './helpers.mjs';
 
 let site;
 before(async () => {
@@ -17,28 +17,34 @@ after(async () => {
 });
 
 test('served over http: installs for offline use and keeps working with no connection', async () => {
+	// Its own copy of the site, so that it can be switched off: the realest "no connection" there
+	// is, and the same in every browser engine.
+	const own = await serveSite();
 	const s = await session();
 	const { page } = s;
 	try {
-		await open(page, site.url);
+		await open(page, own.url);
 		assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), 'manifest.webmanifest');
-		await page.evaluate(() => navigator.serviceWorker.ready);
-		await page.waitForFunction(() => navigator.serviceWorker.controller !== null || true);
+		await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
 		await newRound(page);
 		await page.keyboard.type('written online');
 		await saved(page);
 		const url = page.url();
 
-		// let the worker finish caching, then cut the connection
+		// let the worker finish caching and take charge of the page, then cut the connection
 		await page.waitForFunction(async () => {
 			const keys = await caches.keys();
 			if (!keys.length) return false;
 			const cache = await caches.open(keys[0]);
-			return (await cache.keys()).length >= 5;
+			return (await cache.keys()).length >= 5 && navigator.serviceWorker.controller !== null;
 		}, null, { timeout: 15000 });
-		await s.context.setOffline(true);
-		await page.goto(url);
+		await own.close();
+		if (BROWSER === 'chromium') await s.context.setOffline(true);
+		await assert.rejects(fetch(own.url), 'the site really is unreachable');
+
+		await page.reload();
 		await page.waitForSelector('.editor .cell-text');
+		assert.equal(page.url(), url);
 		assert.equal(await picture(page), 'written online');
 		await page.locator('.cell-text').first().click();
 		await page.keyboard.press('End');
@@ -47,13 +53,53 @@ test('served over http: installs for offline use and keeps working with no conne
 		await page.reload();
 		await page.waitForSelector('.editor .cell-text');
 		assert.equal(await picture(page), 'written online, edited offline');
-		await s.context.setOffline(false);
+		// a second window opens with no connection too
+		const two = await s.context.newPage();
+		await two.goto(own.url);
+		await two.waitForSelector('.round-card');
+		assert.equal(await two.locator('.round-card').count(), 1);
+		if (BROWSER === 'chromium') await s.context.setOffline(false);
 
 		// every request the page ever made stayed on its own origin
-		const foreign = s.requests.filter((u) => !u.startsWith(site.url) && !u.startsWith('data:') && !u.startsWith('blob:') && u !== 'about:blank');
+		const foreign = s.requests.filter((u) => !u.startsWith(own.url) && !u.startsWith('data:') && !u.startsWith('blob:') && u !== 'about:blank');
 		assert.deepEqual(foreign, []);
 		assert.deepEqual(s.leaks, []);
-		assert.deepEqual(s.problems.filter((p) => !/ERR_INTERNET_DISCONNECTED|Failed to load resource|NetworkError|offline/i.test(p)), []);
+		// the browser's own notes that something could not be fetched are expected here, and nothing else
+		assert.deepEqual(s.problems.filter((p) => !/ERR_|Failed to load|NetworkError|offline|could not connect|connection/i.test(p)), []);
+	} finally {
+		await s.close();
+		await own.close().catch(() => {});
+	}
+});
+
+test('two windows of the web edition follow each other as you type', async () => {
+	// Over http every browser lets windows of the same site talk, so here following must be live:
+	// no coming back to the window, no reload.
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page, site.url);
+		await newRound(page);
+		await page.keyboard.type('first');
+		await saved(page);
+		const two = await s.context.newPage();
+		await two.goto(page.url());
+		await two.waitForSelector('.editor .cell-text');
+		await page.bringToFront();
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('second');
+		await saved(page);
+		await eventually(two, () => document.querySelectorAll('.cell-text').length === 2, null, 15000);
+		assert.equal(await picture(two), 'first\nsecond');
+		// and the list of rounds in a third window
+		const three = await s.context.newPage();
+		await three.goto(site.url + '#/');
+		await three.waitForSelector('.round-card');
+		await page.locator('.round-title').fill('Renamed while you watch');
+		await page.locator('.cell-text').first().click();
+		await saved(page);
+		await eventually(three, () => (document.querySelector('.card-title')?.textContent ?? '') === 'Renamed while you watch', null, 15000);
+		assert.deepEqual(s.problems, []);
 	} finally {
 		await s.close();
 	}
@@ -97,7 +143,7 @@ test('a share link opens the round it carries', async () => {
 		await a.page.waitForSelector('.editor .cell-text');
 		const original = await picture(a.page);
 		await a.page.getByRole('button', { name: 'Share with a code or link' }).click();
-		await a.page.waitForFunction(() => /^petal[01]\./.test(document.querySelector('textarea[aria-label="Share code"]').value));
+		await a.page.waitForFunction(() => /^petal[01]\./.test(document.querySelector('textarea[aria-label="Share code"]')?.value ?? ''));
 		const code = await a.page.getByLabel('Share code').inputValue();
 		// the web edition offers a link as well as a code
 		await a.page.locator('dialog[open]').getByRole('button', { name: 'Copy link' }).waitFor();

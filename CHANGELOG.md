@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.1 (2026-12-08)
+
+Fixes found by running 1.0.0 on real Macs, Windows PCs and Linux machines, in three browser
+engines.
+
+- **Home and End on a Mac.** In a cell they now go to the start and end of the line, with Shift
+  to select, as on every other computer. (Safari scrolls the page on those keys and leaves the
+  caret where it was.)
+- **The same round in two windows.** A window left in the background now also catches up when
+  you come back to it, so nothing depends on the browser having delivered the other window's
+  message. Catching up keeps the caret where it was instead of moving it to the first cell, and
+  the window's title follows a renamed round. The list of rounds catches up the same way.
+- **Windows installer.** Downloads are verified with Windows' own `certutil` when PowerShell's
+  `Get-FileHash` is unavailable (Windows PowerShell started from PowerShell 7, some locked-down
+  sessions). If no checksum can be computed at all, nothing is installed.
+- **Linux installer.** Leaves nothing in the home folder except Petal's own files: no menu
+  cache, and the browser that runs Petal's built-in checks gets a throwaway home of its own.
+- **Mac launcher.** The window that reports a problem closes by itself after two minutes.
+
 ## 1.0.0 (2026-12-08)
 
 First release.
