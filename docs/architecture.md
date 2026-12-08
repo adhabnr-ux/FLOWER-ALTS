@@ -61,6 +61,22 @@ Outputs, all in `dist/`:
 - `petal.icns`, `petal.ico`, `petal.png`: launcher icons for the three systems.
 - `SHA256SUMS`.
 
+## The installed app
+
+The installers download nothing but `petal.html` and an icon. What starts it differs by system:
+
+- **Mac:** `~/Applications/Petal.app` is an AppleScript applet that `install.sh` has macOS build
+  on the spot (`osacompile`), then signs ad hoc. Its one line runs the launcher script kept in
+  `Contents/Resources/petal`. The applet exists because the app's program has to be a real
+  program: macOS takes a bare script for an Intel one and starts it under Rosetta on Apple
+  Silicon (CI records this on every run), and without Rosetta it would not start at all. The
+  launcher also re-runs itself natively if it ever finds itself translated.
+- **Linux:** the same launcher script, as `~/.local/bin/petal`, with a menu entry.
+- **Windows:** shortcuts that start the browser directly; there is no launcher program.
+
+On every system Petal's window is the browser's app mode (`--app=file://…`) with a profile
+folder of its own, so rounds are kept apart from ordinary browsing and from Flower.
+
 ## Tests
 
 - `tests/unit`: the engine in plain Node: every editing command, undo, the storage layer on all

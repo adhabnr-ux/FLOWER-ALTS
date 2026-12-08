@@ -562,6 +562,28 @@ const savedAsTitle = (title) => document.querySelector('.save-state')?.dataset.s
 const comeBack = (page) => page.evaluate(() => window.dispatchEvent(new Event('focus')));
 const cellsAre = (want) => [...document.querySelectorAll('.cell-text')].map((el) => el.textContent).join('\n') === want;
 const hasConflictNotice = (text) => [...document.querySelectorAll('.toast')].some((el) => el.textContent.includes(text));
+/**
+ * Put the caret at a character offset in a cell, from inside the window. Under test, Firefox
+ * stops moving the caret on Home, End and the arrow keys in a window once another window has
+ * taken the keyboard (typing still goes where the caret is), so a test with two windows places
+ * a caret this way rather than with those keys.
+ */
+const putCaret = (page, index, offset) =>
+	page.evaluate(
+		([i, at]) => {
+			const el = document.querySelectorAll('.cell-text')[i];
+			if (document.activeElement !== el) el.focus();
+			const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+			let left = at;
+			let node = walker.nextNode();
+			while (node && left > node.data.length) {
+				left -= node.data.length;
+				node = walker.nextNode();
+			}
+			window.getSelection().collapse(node ?? el, node ? left : 0);
+		},
+		[index, offset],
+	);
 /** Where the caret is in the focused cell, as a character offset (null if no cell has it). */
 const caretIn = (page) =>
 	page.evaluate(() => {
@@ -612,14 +634,14 @@ test('two windows on the same round never silently lose work', async (t) => {
 		// Each window types where its caret already is, so this also shows that a window you come
 		// back to still has its caret where you left it (window two's is after "from").
 		await page.bringToFront();
-		await page.keyboard.press('Home');
-		for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+		await putCaret(page, 1, 3);
 		assert.equal(await focusedText(page), 'added in one');
 		assert.equal(await caretIn(page), 3);
 		await two.bringToFront();
 		await two.keyboard.type('2');
 		await page.bringToFront();
 		await page.keyboard.type('1');
+		t.diagnostic('after both typed: window one ' + JSON.stringify(await picture(page)) + ', window two ' + JSON.stringify(await picture(two)));
 		const typed = { one: 'from window one\nadd1ed in one', two: 'from2 window one\nadded in one' };
 		// whichever saved second is told, and its words are the ones kept
 		const later = await Promise.any([page, two].map((p) => eventually(p, hasConflictNotice, CONFLICT, 20000).then(() => p)));

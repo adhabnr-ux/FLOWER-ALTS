@@ -82,9 +82,12 @@ unblock_github() {
 	fi
 	return 0
 }
+OWN_PIDS=''
 cleanup() {
 	unblock_github
 	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
+	# the browser this test started the ordinary way, to stand in for the person's own
+	for cl_pid in $OWN_PIDS; do kill "$cl_pid" >/dev/null 2>&1 || true; done
 	OLD_IFS=$IFS
 	IFS='|'
 	for d in $FLOWER_DIRS; do rm -rf "${HOME:?}/$d"; done
@@ -267,6 +270,17 @@ else
 				fi
 				;;
 		esac
+		# Most people have their browser open already. Start it the ordinary way first, so that what
+		# follows shows Petal getting a window and a profile of its own beside it.
+		open -ga "$BROWSER_APP" --args --no-first-run --no-default-browser-check about:blank >/dev/null 2>&1
+		n=0
+		while ! pgrep -f "^$WHICH" >/dev/null 2>&1 && [ "$n" -lt 60 ]; do
+			sleep 1
+			n=$((n + 1))
+		done
+		OWN_PIDS=$(pgrep -f "^$WHICH" | tr '\n' ' ')
+		check "the browser is already running, as it usually is (after ${n}s)" test -n "$OWN_PIDS"
+		sleep 5
 		open "$HOME/Applications/Petal.app"
 	else
 		(xvfb-run -a "$LAUNCHER" >/dev/null 2>&1 &)
@@ -282,6 +296,21 @@ else
 	else
 		bad "the app started and opened its storage" "nothing appeared under $DATA/profiles/*/IndexedDB"
 		diagnose
+	fi
+	if [ "$OS" = mac ]; then
+		own_alive() { for oa_pid in $OWN_PIDS; do kill -0 "$oa_pid" 2>/dev/null && return 0; done; return 1; }
+		check "the browser that was already open is still running, untouched" own_alive
+		PETAL_PID=$(profile_holder)
+		case " $OWN_PIDS " in
+			*" ${PETAL_PID:-none} "*) bad "Petal's window has a browser process of its own" "it is the same process as the browser that was already open ($PETAL_PID)" ;;
+			*)
+				if [ -n "$PETAL_PID" ]; then
+					ok "Petal's window has a browser process of its own ($PETAL_PID), holding Petal's own profile"
+				else
+					bad "Petal's window has a browser process of its own" "no running browser holds Petal's profile"
+				fi
+				;;
+		esac
 	fi
 	printf "        Petal's note of the start: %s\n" "$(cat "$DATA/last-start" 2>&1)"
 	same "Petal was started as a native program, not a translated one" "$(cut -d'|' -f2 "$DATA/last-start" 2>/dev/null)" "native"
@@ -308,6 +337,8 @@ else
 		pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
 		sleep 3
 		probe_script_app
+		for own_pid in $OWN_PIDS; do kill "$own_pid" >/dev/null 2>&1 || true; done
+		OWN_PIDS=''
 	fi
 fi
 
