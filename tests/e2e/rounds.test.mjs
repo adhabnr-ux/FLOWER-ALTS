@@ -5,7 +5,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { session, open, newRound, picture, focusedText, modKey, saved, download, importText, closeBrowser, fixture, eventually, follows, savedAs } from './helpers.mjs';
+import { session, open, newRound, picture, focusedText, modKey, saved, download, importText, closeBrowser, fixture, eventually, follows, savedAs, sendBehind, whereFocusIs } from './helpers.mjs';
 import { fromFlower } from '../../src/js/flower.js';
 import { sanitizeRound } from '../../src/js/model.js';
 import { picture as modelPicture } from '../unit/helpers.mjs';
@@ -550,6 +550,16 @@ test('timers count down, one at a time, and can be set by typing', async () => {
 });
 
 const CONFLICT = 'This round was also changed in another window';
+const FOLLOWED = 'Updated with changes made in another window';
+/** Rename the open round from inside its window, without the mouse or keyboard (which would bring the window to the front). */
+const renameFromInside = (page, title) =>
+	page.evaluate((to) => {
+		const box = document.querySelector('.round-title');
+		box.value = to;
+		box.dispatchEvent(new Event('change', { bubbles: true }));
+	}, title);
+const savedAsTitle = (title) => document.querySelector('.save-state')?.dataset.state === 'saved' && document.title.startsWith(title);
+const comeBack = (page) => page.evaluate(() => window.dispatchEvent(new Event('focus')));
 const firstCellIs = (want) => (document.querySelector('.cell-text')?.textContent ?? null) === want;
 const hasConflictNotice = (text) => [...document.querySelectorAll('.toast')].some((el) => el.textContent.includes(text));
 /** Where the caret is in the focused cell, as a character offset (null if no cell has it). */
@@ -582,7 +592,8 @@ test('two windows on the same round never silently lose work', async (t) => {
 		for (let i = 0; i < 4; i++) await two.keyboard.press('ArrowRight');
 		assert.equal(await caretIn(two), 4);
 
-		// window two is idle: it follows what window one saves, and keeps its place
+		// window two is idle and behind window one: it follows what window one saves, and keeps its place
+		await sendBehind(two);
 		await page.bringToFront();
 		await page.locator('.cell-text').first().click();
 		await page.keyboard.press('End');
@@ -591,6 +602,7 @@ test('two windows on the same round never silently lose work', async (t) => {
 		await saved(page);
 		const how = await follows(two, () => document.querySelectorAll('.cell-text').length === 2);
 		t.diagnostic('an idle window followed the other one: ' + how);
+		t.diagnostic('its keyboard focus afterwards: ' + (await whereFocusIs(two)));
 		assert.equal(await picture(two), 'from window one\nadded in one');
 		assert.equal(await focusedText(two), 'from window one', 'the caret stays in the cell it was in');
 		assert.equal(await caretIn(two), 4, 'and at the same place in it');
@@ -637,7 +649,7 @@ test('two windows on the same round never silently lose work', async (t) => {
 	}
 });
 
-test('a window that missed the news catches up when you come back to it, and never over unsaved work', async () => {
+test('a window that missed the news catches up when you come back to it, and never over unsaved work', async (t) => {
 	const s = await session();
 	const { page } = s;
 	try {
@@ -681,13 +693,15 @@ test('a window that missed the news catches up when you come back to it, and nev
 
 		// unsaved words in the returning window are never replaced by what the other one saved.
 		// Window one renames the round and saves; window two, still in front, has not been told.
-		await page.locator('.round-title').fill('Semifinal');
-		await page.locator('.round-title').dispatchEvent('change');
-		await eventually(page, () => document.querySelector('.save-state')?.dataset.state === 'saved' && document.title.startsWith('Semifinal'));
+		// (The rename is made from inside window one, without the mouse or keyboard: using those
+		// would bring window one to the front, and coming back to window two would tell it.)
+		await renameFromInside(page, 'Semifinal');
+		await eventually(page, savedAsTitle, 'Semifinal');
 		assert.equal(await two.locator('.round-title').inputValue(), 'Quarterfinal');
 		await two.locator('.cell-text').first().click();
 		await two.keyboard.press('End');
 		await two.keyboard.type(' (mine)');
+		t.diagnostic('after typing in the window that was not told: ' + (await whereFocusIs(two)));
 		await two.evaluate(() => window.dispatchEvent(new Event('focus'))); // "came back" with unsaved words
 		assert.equal((await picture(two)).split('\n')[0], 'first (mine)');
 		await saved(two);
@@ -722,6 +736,75 @@ test('a window that missed the news catches up when you come back to it, and nev
 		await three.bringToFront();
 		await three.evaluate(() => window.dispatchEvent(new Event('focus')));
 		await eventually(three, (n) => document.querySelectorAll('.round-card').length > n, cards);
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('notes and a title that are still being typed are never replaced by another window', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		await page.locator('.round-title').fill('Octos');
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.type('one');
+		await saved(page);
+		// window two is in front from here on, and is only told things when the test says so
+		const two = await s.context.newPage();
+		await two.addInitScript(() => {
+			window.BroadcastChannel = undefined;
+		});
+		await two.goto(page.url());
+		await two.waitForSelector('.editor .cell-text');
+		assert.equal(await two.locator('.round-title').inputValue(), 'Octos');
+
+		// Notes reach the round a moment after they are typed. Window one saves a change; window two
+		// gets a note typed and is told to look in the very same instant: the note must survive.
+		await renameFromInside(page, 'Octos, renamed in one');
+		await eventually(page, savedAsTitle, 'Octos, renamed in one');
+		await two.evaluate(() => {
+			const notes = document.querySelector('.notes-area');
+			notes.value = 'ask about the plan text';
+			notes.dispatchEvent(new Event('input', { bubbles: true }));
+			window.dispatchEvent(new Event('focus'));
+		});
+		await saved(two);
+		await new Promise((r) => setTimeout(r, 300));
+		assert.equal(await two.locator('.notes-area').inputValue(), 'ask about the plan text', 'the note typed here is kept');
+		assert.equal(await two.locator('.round-title').inputValue(), 'Octos');
+		await two.locator('.toast', { hasText: CONFLICT }).first().waitFor();
+		assert.equal(await two.locator('.toast', { hasText: FOLLOWED }).count(), 0, 'it was not replaced first and saved after');
+		// window one sees the note once it looks
+		await comeBack(page);
+		await eventually(page, () => document.querySelector('.notes-area')?.value === 'ask about the plan text');
+		assert.equal(await page.locator('.round-title').inputValue(), 'Octos');
+
+		// A title box that has the caret but is only being looked at is kept up to date...
+		await two.bringToFront();
+		await two.locator('.round-title').focus();
+		await renameFromInside(page, 'Quarters');
+		await eventually(page, savedAsTitle, 'Quarters');
+		await comeBack(two);
+		await eventually(two, () => document.querySelector('.round-title')?.value === 'Quarters');
+		assert.match(await two.title(), /^Quarters/);
+		assert.equal(await two.evaluate(() => document.activeElement === document.querySelector('.round-title')), true, 'and keeps the caret');
+		// ...and one that is being typed in is left alone, and is what the round is called once it is entered
+		await two.locator('.round-title').fill('Being typed');
+		await renameFromInside(page, 'Semis');
+		await eventually(page, savedAsTitle, 'Semis');
+		await comeBack(two);
+		await eventually(two, () => document.title.startsWith('Semis'));
+		assert.equal(await two.locator('.round-title').inputValue(), 'Being typed', 'the half-typed title is still in its box');
+		await two.locator('.round-title').press('Enter');
+		await eventually(two, savedAsTitle, 'Being typed');
+		assert.equal(await two.locator('.toast', { hasText: CONFLICT }).count(), 1, 'no new conflict: it had caught up before the title was entered');
+		await comeBack(page);
+		await eventually(page, () => document.querySelector('.round-title')?.value === 'Being typed');
+		assert.equal(await picture(page), 'one');
+		assert.equal(await page.locator('.notes-area').inputValue(), 'ask about the plan text');
 		assert.deepEqual(s.problems, []);
 	} finally {
 		await s.close();

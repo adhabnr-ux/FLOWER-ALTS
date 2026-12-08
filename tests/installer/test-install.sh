@@ -88,7 +88,8 @@ run_installer() {
 
 if [ "$OS" = mac ]; then
 	data_of() { printf '%s' "$1/Library/Application Support/PetalFlow"; }
-	launcher_of() { printf '%s' "$1/Applications/Petal.app/Contents/MacOS/petal"; }
+	launcher_of() { printf '%s' "$1/Applications/Petal.app/Contents/Resources/petal"; }
+	plist_of() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 else
 	data_of() { printf '%s' "$1/.local/share/petalflow"; }
 	launcher_of() { printf '%s' "$1/.local/bin/petal"; }
@@ -128,6 +129,19 @@ for shell in sh bash dash zsh; do
 		check "the app bundle has a valid Info.plist" plutil -lint "$H/Applications/Petal.app/Contents/Info.plist"
 		check "the app bundle has its icon" test -s "$H/Applications/Petal.app/Contents/Resources/petal.icns"
 		check "the icon is one macOS can read" sips -g pixelWidth "$H/Applications/Petal.app/Contents/Resources/petal.icns"
+		# The app's program is Apple's own (it runs natively on Apple Silicon and on Intel); a
+		# script as the program would be started under Rosetta, or not at all without it.
+		APP="$H/Applications/Petal.app"
+		same "the app is built around Apple's own applet program" "$(plist_of "$APP" CFBundleExecutable)" "applet"
+		check "which is a real program for this Mac's processor" bash -c "file '$APP/Contents/MacOS/applet' | grep -q \"\$(uname -m)\""
+		same "the app is named Petal" "$(plist_of "$APP" CFBundleName)" "Petal"
+		same "it has Petal's own identifier" "$(plist_of "$APP" CFBundleIdentifier)" "io.github.adhabnr-ux.petal"
+		same "it shows Petal's icon, not the applet one" "$(plist_of "$APP" CFBundleIconFile)" "petal.icns"
+		check_not "no other icon is left to take its place" bash -c "test -e '$APP/Contents/Resources/applet.icns' || test -e '$APP/Contents/Resources/Assets.car' || /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' '$APP/Contents/Info.plist'"
+		same "it stays out of the Dock (the window is the browser's)" "$(plist_of "$APP" LSUIElement)" "true"
+		same "its version is the release's" "$(plist_of "$APP" CFBundleShortVersionString)" "$(sed -n 's/^PETAL_VERSION="\(.*\)"$/\1/p' "$INSTALLER")"
+		check "macOS accepts the app's signature" codesign --verify --strict "$APP"
+		contains "the applet does one thing: start the launcher inside the app" "$(osadecompile "$APP/Contents/Resources/Scripts/main.scpt" 2>&1)" 'Contents/Resources/petal'
 	else
 		check "the menu entry exists" test -f "$H/.local/share/applications/petalflow.desktop"
 		check "the menu entry points at the launcher" grep -q "^Exec=\"$L\"$" "$H/.local/share/applications/petalflow.desktop"
@@ -240,6 +254,53 @@ same "the browser used last time is used again" "$(HOME="$H" "$L" --which 2>&1)"
 contains "and keeps its own profile" "$(HOME="$H" PETAL_DRY_RUN=1 "$L" 2>&1)" "--user-data-dir=$D/profiles/chrome"
 printf 'chrome|%s\n' "$WORK/gone" >"$D/browser"
 check "a remembered browser that has gone away is not fatal" env HOME="$H" PETAL_DRY_RUN=1 "$L"
+# every start leaves one line behind for troubleshooting, and only one
+rm -f "$D/last-start"
+HOME="$H" PETAL_BROWSER="$GOOD" PETAL_DRY_RUN=1 "$L" >/dev/null 2>&1
+HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which >/dev/null 2>&1
+check_not "looking (--which, a dry run) is not noted as a start" test -e "$D/last-start"
+HOME="$H" PETAL_BROWSER="$GOOD" "$L" >/dev/null 2>&1
+HOME="$H" PETAL_BROWSER="$GOOD" "$L" >/dev/null 2>&1
+same "a start is noted in one line, replaced each time" "$(wc -l <"$D/last-start" 2>/dev/null | tr -d ' ')" "1"
+same "which says it ran as a native program" "$(cut -d'|' -f2 "$D/last-start" 2>/dev/null)" "native"
+same "and in which browser" "$(cut -d'|' -f4 "$D/last-start" 2>/dev/null)" "$GOOD"
+if [ "$OS" = mac ]; then
+	# An Apple Silicon Mac can start a program "translated" (under Rosetta). A browser opened from
+	# there is translated too and takes minutes to appear, so the launcher must get itself out
+	# first. Stand-ins for "sysctl" and "arch" play such a Mac here.
+	ROS="$WORK/rosetta"
+	mkdir -p "$ROS"
+	cat >"$ROS/sysctl" <<'EOF'
+#!/bin/sh
+if [ "$*" = "-n sysctl.proc_translated" ]; then
+	if [ -n "${FAKE_NATIVE:-}" ]; then echo 0; else echo 1; fi
+	exit 0
+fi
+exec /usr/sbin/sysctl "$@"
+EOF
+	cat >"$ROS/arch" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_LOG"
+[ -z "${FAKE_NO_ARM:-}" ] || exit 1
+shift
+FAKE_NATIVE=1
+export FAKE_NATIVE
+exec "$@"
+EOF
+	chmod +x "$ROS/sysctl" "$ROS/arch"
+	rm -f "$WORK/arch.log" "$D/last-start"
+	HOME="$H" PATH="$ROS:$PATH" FAKE_LOG="$WORK/arch.log" PETAL_BROWSER="$GOOD" "$L" >/dev/null 2>&1
+	same "started under Rosetta, the launcher still opens Petal" "$?" 0
+	contains "after restarting itself as a native program" "$(cat "$WORK/arch.log" 2>/dev/null)" "-arm64 /bin/sh $L"
+	same "(once)" "$(grep -c -- '-arm64 /bin/sh' "$WORK/arch.log" 2>/dev/null)" "1"
+	same "and its note says so" "$(cut -d'|' -f2 "$D/last-start" 2>/dev/null)" "native, after leaving Rosetta"
+	same "what it was asked survives the restart" "$(HOME="$H" PATH="$ROS:$PATH" FAKE_LOG="$WORK/arch.log" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
+	# where it cannot get out, it carries on as it is rather than not opening at all
+	rm -f "$WORK/arch.log" "$D/last-start"
+	HOME="$H" PATH="$ROS:$PATH" FAKE_LOG="$WORK/arch.log" FAKE_NO_ARM=1 PETAL_BROWSER="$GOOD" "$L" >/dev/null 2>&1
+	same "a Mac that cannot leave Rosetta still gets its window" "$?" 0
+	same "noted as translated" "$(cut -d'|' -f2 "$D/last-start" 2>/dev/null)" "translated"
+fi
 rm -f "$D/app/petal.html"
 # Started from the Dock there is no terminal, so on a Mac the launcher also says it in a window.
 rm -f "$WORK/dialog.txt"
@@ -253,6 +314,26 @@ else
 	check_not "elsewhere no window is attempted" test -e "$WORK/dialog.txt"
 fi
 run_installer "$H" sh --purge >/dev/null 2>&1
+
+if [ "$OS" = mac ]; then
+	section "A Mac that will not build an applet"
+	H=$(new_home "home-no-applet")
+	BEFORE=$(flower_print "$H")
+	OUT=$(EXTRA_ENV="PETAL_NO_APPLET=1" run_installer "$H" sh 2>&1)
+	same "install still succeeds" "$?" 0
+	APP="$H/Applications/Petal.app"
+	same "the app's program is then a two-line script" "$(plist_of "$APP" CFBundleExecutable)" "petal"
+	check "in a valid app bundle" plutil -lint "$APP/Contents/Info.plist"
+	same "which hands over to the same launcher" "$(HOME="$H" "$APP/Contents/MacOS/petal" --version 2>&1)" "$(sed -n 's/^PETAL_VERSION="\(.*\)"$/\1/p' "$INSTALLER")"
+	same "and asks macOS for the Mac's own processor first" "$(plist_of "$APP" LSArchitecturePriority:0)" "arm64"
+	check "with Petal's icon" test -s "$APP/Contents/Resources/$(plist_of "$APP" CFBundleIconFile)"
+	run_installer "$H" sh >/dev/null 2>&1
+	same "a later update replaces it with the applet" "$(plist_of "$APP" CFBundleExecutable)" "applet"
+	check_not "leaving nothing of the old program behind" test -e "$APP/Contents/MacOS/petal"
+	run_installer "$H" sh --purge >/dev/null 2>&1
+	check_not "and it uninstalls like any other" test -e "$APP"
+	same "Flower is untouched" "$(flower_print "$H")" "$BEFORE"
+fi
 
 # With a real browser (CI machines have one), run Petal's own checks through the real launcher.
 H=$(new_home "home-real-browser")
@@ -311,7 +392,7 @@ if [ "$OS" = mac ]; then
 	OUT=$(run_installer "$H" sh 2>&1)
 	same "installs beside an unrelated app named Petal" "$?" 0
 	same "the unrelated app is untouched" "$(cat "$H/Applications/Petal.app/Contents/MacOS/other")" "someone else"
-	check "and Petal is installed as Petal Flow" test -x "$H/Applications/Petal Flow.app/Contents/MacOS/petal"
+	check "and Petal is installed as Petal Flow" test -x "$H/Applications/Petal Flow.app/Contents/Resources/petal"
 	run_installer "$H" sh --uninstall >/dev/null 2>&1
 	same "uninstall leaves the unrelated app alone" "$(cat "$H/Applications/Petal.app/Contents/MacOS/other")" "someone else"
 	check_not "and removes Petal Flow" test -e "$H/Applications/Petal Flow.app"

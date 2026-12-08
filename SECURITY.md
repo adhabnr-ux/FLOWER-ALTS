@@ -59,6 +59,15 @@ Excel or Sheets.
 - The launcher starts your existing browser with a file address and a profile folder of Petal's
   own. It passes no option that weakens the browser (nothing like `--no-sandbox` or
   `--disable-web-security`); the installer tests reject any such option.
+- No program is downloaded, on any system. On a Mac the app in `~/Applications` is a tiny
+  AppleScript applet that macOS's own `osacompile` builds on your Mac around Apple's own app
+  program; its one line starts the launcher script inside the app (you can read it with
+  `osadecompile ~/Applications/Petal.app/Contents/Resources/Scripts/main.scpt`). It is signed
+  for your Mac only ("ad hoc"), with no certificate. It runs natively on Apple Silicon and
+  Intel, so nothing is started under Rosetta.
+- The launcher keeps one line about its latest start (the time, the browser used) in Petal's
+  folder, in a file named `last-start`, to help when something needs looking into. It is
+  overwritten at each start, removed by the uninstall, and never sent anywhere.
 
 ### 4. Flower is never touched
 

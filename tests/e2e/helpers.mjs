@@ -148,6 +148,31 @@ export async function follows(page, fn, arg = null) {
 	}
 }
 
+/**
+ * Tell a window what a real browser tells it when another window comes in front of it: the box
+ * being typed in gets a blur, although the window still remembers where its caret is. (Under
+ * test most browsers let every window believe it has the keyboard, so this has to be said.)
+ */
+export function sendBehind(page) {
+	return page.evaluate(() => {
+		const el = document.activeElement;
+		if (el && el !== document.body) {
+			el.dispatchEvent(new FocusEvent('blur'));
+			el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		}
+		window.dispatchEvent(new Event('blur'));
+	});
+}
+
+/** A short description of where a window's keyboard focus is, for a test's notes when it fails. */
+export function whereFocusIs(page) {
+	return page.evaluate(() => {
+		const el = document.activeElement;
+		const what = !el ? 'nothing' : el.classList && el.classList.contains('cell-text') ? 'cell "' + el.textContent + '"' : el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).split(' ')[0] : '');
+		return what + (document.hasFocus() ? ' (window has the keyboard)' : ' (window is behind)') + ', title "' + (document.querySelector('.round-title')?.value ?? '') + '"';
+	});
+}
+
 /** The name a download ends up with. WebKit on Linux swaps the spaces in it for underscores. */
 export function savedAs(name) {
 	return BROWSER === 'webkit' && process.platform === 'linux' ? name.replace(/ /g, '_') : name;

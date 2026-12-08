@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.2 (2026-12-08)
+
+More fixes from real machines: Apple Silicon Macs, and Firefox.
+
+- **Macs with Apple chips.** The Petal app is now built around Apple's own app program (a tiny
+  AppleScript applet, made on your Mac by macOS itself) instead of a bare script. macOS takes a
+  bare script for an Intel program and starts it under Rosetta, where the browser took minutes
+  to appear, and on a Mac without Rosetta it would not have opened at all. The launcher also
+  moves itself out of Rosetta if it is ever started there (for example from a Terminal that is
+  set to use Rosetta). Running the install command again is all an existing install needs.
+- **The same round in two windows.** When a window that is behind another one follows a change,
+  the caret now really stays where it was. (A browser blurs the cell of a window that goes to
+  the background; Petal used to take that as "no caret to keep".)
+- **Notes being typed** are never replaced by a change from another window. Notes reach the
+  round a moment after they are typed, and a change arriving in exactly that moment could
+  replace them.
+- **The title box** follows a rename made in another window even while the caret is in it, and
+  leaves a title that is half typed alone.
+- The launcher notes its latest start (time, browser) in one line in Petal's folder, to help
+  when something needs looking into. It is overwritten each time and never sent anywhere.
+
 ## 1.0.1 (2026-12-08)
 
 Fixes found by running 1.0.0 on real Macs, Windows PCs and Linux machines, in three browser

@@ -100,6 +100,7 @@ Petal installer (macOS and Linux)
 Environment:
   PETAL_BROWSER=/path/to/browser   use this browser for Petal's window
   PETAL_OPEN=1                     open Petal when the install finishes
+  PETAL_NO_APPLET=1                (Mac) make the app from a plain script, not an AppleScript applet
 
 No administrator rights are needed or used. Nothing outside Petal's own folders is changed.
 EOF
@@ -195,6 +196,21 @@ case "$(uname -s 2>/dev/null)" in
 	*) OS=linux; DATA="${XDG_DATA_HOME:-$HOME/.local/share}/petalflow" ;;
 esac
 FILE="$DATA/app/petal.html"
+
+# On an Apple Silicon Mac, always run natively. A browser that is started from a translated
+# (Rosetta) program is translated too, and then takes minutes to appear, if it appears at all.
+RUNS=native
+if [ "$OS" = mac ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+	RUNS=translated
+	if [ -z "${PETAL_RESTARTED:-}" ] && arch -arm64 /usr/bin/true 2>/dev/null; then
+		PETAL_RESTARTED=1
+		export PETAL_RESTARTED
+		exec arch -arm64 /bin/sh "$0" ${1+"$@"}
+	fi
+elif [ -n "${PETAL_RESTARTED:-}" ]; then
+	RUNS='native, after leaving Rosetta'
+fi
+unset PETAL_RESTARTED
 
 fail() {
 	printf 'petal: %s\n' "$1" >&2
@@ -342,6 +358,8 @@ if [ -n "$BROWSER" ]; then
 		printf '%s\n' "$BROWSER" "--app=$URL" "--user-data-dir=$PROFILE"
 		exit 0
 	fi
+	# One line about the latest start, kept on this computer in case something needs looking into.
+	printf '%s|%s|%s|%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)" "$RUNS" "$(uname -m 2>/dev/null)" "$BROWSER" >"$DATA/last-start" 2>/dev/null || true
 	case "$OS:$BROWSER" in
 		mac:*/Contents/MacOS/*)
 			exec open -na "${BROWSER%/Contents/MacOS/*}" --args "--app=$URL" "--user-data-dir=$PROFILE" --no-first-run --no-default-browser-check
@@ -441,6 +459,77 @@ do_install() {
 	if [ -n "${PETAL_OPEN:-}" ]; then "$LAUNCHER" >/dev/null 2>&1 || true; fi
 }
 
+# The app in ~/Applications is a tiny AppleScript applet. macOS builds it, right here, around
+# Apple's own app program, which runs natively on Apple Silicon and on Intel. All it does is
+# start the launcher script kept inside it (Contents/Resources/petal).
+#
+# Why not simply make that script the app's program? On Apple Silicon, macOS cannot tell what
+# kind of Mac a script was made for, takes it for an Intel program and starts it under Rosetta:
+# the browser it opens is then translated too and can take minutes to appear, and on a Mac
+# without Rosetta the app would not open at all.
+MAC_APP_KIND=''
+mac_plist() { # mac_plist <Info.plist> <key> <-string|-bool> <value>
+	plutil -replace "$2" "$3" "$4" "$1" >/dev/null 2>&1
+}
+build_mac_applet() { # build_mac_applet <new bundle>; false if this Mac cannot make one
+	[ -z "${PETAL_NO_APPLET:-}" ] || return 1
+	command -v osacompile >/dev/null 2>&1 && command -v plutil >/dev/null 2>&1 || return 1
+	rm -rf "$1"
+	osacompile -o "$1" \
+		-e 'on run' \
+		-e 'do shell script quoted form of (POSIX path of (path to me) & "Contents/Resources/petal") & " >/dev/null 2>&1 &"' \
+		-e 'end run' >/dev/null 2>&1 || return 1
+	bma_plist="$1/Contents/Info.plist"
+	[ -x "$1/Contents/MacOS/applet" ] && [ -f "$bma_plist" ] && [ -d "$1/Contents/Resources" ] || return 1
+	# The applet comes with AppleScript's scroll icon; Petal's own is put in its place.
+	rm -f "$1/Contents/Resources/applet.icns" "$1/Contents/Resources/Assets.car"
+	plutil -remove CFBundleIconName "$bma_plist" >/dev/null 2>&1 || true
+	mac_plist "$bma_plist" CFBundleName -string Petal &&
+		mac_plist "$bma_plist" CFBundleDisplayName -string Petal &&
+		mac_plist "$bma_plist" CFBundleIdentifier -string io.github.adhabnr-ux.petal &&
+		mac_plist "$bma_plist" CFBundleIconFile -string petal.icns &&
+		mac_plist "$bma_plist" CFBundleShortVersionString -string "$PETAL_VERSION" &&
+		mac_plist "$bma_plist" CFBundleVersion -string "$PETAL_VERSION" &&
+		mac_plist "$bma_plist" LSUIElement -bool true &&
+		mac_plist "$bma_plist" NSHighResolutionCapable -bool true &&
+		mac_plist "$bma_plist" NSHumanReadableCopyright -string 'GPL-3.0. Petal is free software.' || return 1
+	MAC_APP_KIND=applet
+}
+# Only for a Mac that will not build an applet: the app's program is a two-line script. The
+# launcher it starts moves itself out of Rosetta where it can (see the launcher).
+build_mac_script_app() { # build_mac_script_app <new bundle>
+	rm -rf "$1"
+	mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
+	cat >"$1/Contents/MacOS/petal" <<'EOF'
+#!/bin/sh
+exec /bin/sh "${0%/MacOS/*}/Resources/petal" ${1+"$@"}
+EOF
+	chmod 755 "$1/Contents/MacOS/petal"
+	cat >"$1/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Petal</string>
+	<key>CFBundleDisplayName</key><string>Petal</string>
+	<key>CFBundleIdentifier</key><string>io.github.adhabnr-ux.petal</string>
+	<key>CFBundleExecutable</key><string>petal</string>
+	<key>CFBundleIconFile</key><string>petal.icns</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>$PETAL_VERSION</string>
+	<key>CFBundleVersion</key><string>$PETAL_VERSION</string>
+	<key>LSMinimumSystemVersion</key><string>10.13</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>GPL-3.0. Petal is free software.</string>
+</dict>
+</plist>
+EOF
+	MAC_APP_KIND=script
+}
+
 install_mac() {
 	BUNDLE="$APPS/Petal.app"
 	# Never replace an app called Petal that this installer did not make.
@@ -453,31 +542,15 @@ install_mac() {
 	fi
 	guard_not_flower "$BUNDLE"
 	NEW="$STAGE/Petal.app"
-	mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
-	mv -f "$STAGE/launcher" "$NEW/Contents/MacOS/petal"
-	mv -f "$STAGE/petal.icns" "$NEW/Contents/Resources/petal.icns"
-	printf '%s\n' "$MARKER_TEXT" >"$NEW/Contents/Resources/petal-installer.txt"
-	cat >"$NEW/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleName</key><string>Petal</string>
-	<key>CFBundleDisplayName</key><string>Petal</string>
-	<key>CFBundleIdentifier</key><string>io.github.adhabnr-ux.petal</string>
-	<key>CFBundleExecutable</key><string>petal</string>
-	<key>CFBundleIconFile</key><string>petal</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-	<key>CFBundleShortVersionString</key><string>$PETAL_VERSION</string>
-	<key>CFBundleVersion</key><string>$PETAL_VERSION</string>
-	<key>LSMinimumSystemVersion</key><string>10.13</string>
-	<key>LSUIElement</key><true/>
-	<key>NSHighResolutionCapable</key><true/>
-	<key>NSHumanReadableCopyright</key><string>GPL-3.0. Petal is free software.</string>
-</dict>
-</plist>
-EOF
+	build_mac_applet "$NEW" || build_mac_script_app "$NEW"
+	im_res="$NEW/Contents/Resources"
+	mv -f "$STAGE/launcher" "$im_res/petal"
+	mv -f "$STAGE/petal.icns" "$im_res/petal.icns"
+	printf '%s\n' "$MARKER_TEXT" >"$im_res/petal-installer.txt"
+	# Sign it for this computer only ("ad hoc"), so that macOS sees one consistent app.
+	if [ "$MAC_APP_KIND" = applet ] && command -v codesign >/dev/null 2>&1; then
+		codesign --force --sign - "$NEW" >/dev/null 2>&1 || codesign --force --deep --sign - "$NEW" >/dev/null 2>&1 || true
+	fi
 	mkdir -p "$APPS"
 	# Swap the finished app in. The old one (if any) is only removed once the new one is complete.
 	if [ -e "$BUNDLE" ]; then
@@ -492,7 +565,7 @@ EOF
 	# Tell macOS about the app now, so Spotlight and Launchpad show it without waiting.
 	im_lsr=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 	if [ -x "$im_lsr" ]; then "$im_lsr" -f "$BUNDLE" >/dev/null 2>&1 || true; fi
-	LAUNCHER="$BUNDLE/Contents/MacOS/petal"
+	LAUNCHER="$BUNDLE/Contents/Resources/petal"
 	OPEN_HINT="Launchpad or Spotlight, \"Petal\"  (or run: open \"$BUNDLE\")"
 }
 
@@ -572,7 +645,7 @@ do_uninstall() { # do_uninstall keep|purge
 		say "removed $APP_DIR"
 		removed=1
 	fi
-	rm -f "$DATA/browser"
+	rm -f "$DATA/browser" "$DATA/last-start"
 	if [ "$1" = purge ]; then
 		if [ -d "$DATA" ]; then
 			rm -rf "$DATA"

@@ -338,6 +338,18 @@ export class FlowGrid {
 		return true;
 	}
 
+	/**
+	 * Where the caret is: { id, offset } of the cell being edited, or null. Asked of the document
+	 * rather than of focus events, so it is also right while this window is behind another one
+	 * (a browser blurs the cell then, but the window still knows where its caret is).
+	 */
+	caretPlace() {
+		const el = document.activeElement;
+		if (!el || !el.classList || !el.classList.contains('cell-text') || !this.body.contains(el)) return null;
+		const node = el.closest('.node');
+		return node ? { id: node.dataset.id, offset: caretOffset(el) } : null;
+	}
+
 	focusTitle() {
 		this.title.focus();
 		this.title.select();

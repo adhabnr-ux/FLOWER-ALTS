@@ -1,6 +1,6 @@
 // Start-up and everything that spans screens: settings, saving, routing, importing, commands.
 
-import { h, clear, download, readFileText, caretOffset } from './dom.js';
+import { h, clear, download, readFileText } from './dom.js';
 import { debounce, isObject, uid } from './util.js';
 import { Doc, newRound, reidRound } from './model.js';
 import { getFormat } from './formats.js';
@@ -296,7 +296,7 @@ export class App {
 			// Another window saved while this save was on its way: now it is safe to look.
 			if (this.reloadWanted && !this.saving) {
 				this.reloadWanted = false;
-				if (!this.dirty) this.reloadFromStore();
+				if (!this.unsaved()) this.reloadFromStore();
 			}
 		});
 		return this.saveChain;
@@ -344,7 +344,7 @@ export class App {
 				// Unsaved work here wins for now; saving it files the other window's version in History.
 				// A save already on its way must land first, or the screen and storage could disagree.
 				if (this.saving) this.reloadWanted = true;
-				else if (!this.dirty) this.reloadFromStore();
+				else if (!this.unsaved()) this.reloadFromStore();
 			} else if ((msg.type === 'saved' || msg.type === 'library') && this.library) this.library.reload();
 		});
 	}
@@ -366,8 +366,17 @@ export class App {
 		if (!this.store) return;
 		if (this.editor) {
 			if (this.saving) this.reloadWanted = true;
-			else if (!this.dirty) this.reloadFromStore();
+			else if (!this.unsaved()) this.reloadFromStore();
 		} else if (this.library) this.library.refreshIfChanged();
+	}
+
+	/**
+	 * Does this window hold words that are not in storage yet? Notes are handed to the round a
+	 * moment after they are typed, so the ones still on their way are handed over first.
+	 */
+	unsaved() {
+		if (this.editor) this.editor.commitNotes.flush();
+		return this.dirty;
 	}
 
 	/** Another window saved the round this one has open (and this one has nothing unsaved). */
@@ -379,19 +388,17 @@ export class App {
 		const stored = await this.store.roundRev(id).catch(() => null);
 		if (stored === null || this.editor !== editor || stored === (editor.doc.round.rev || 0)) return;
 		const fresh = await this.store.getRound(id).catch(() => null);
-		if (!fresh || this.editor !== editor || this.dirty || this.saving || fresh.rev === editor.doc.round.rev) return;
+		if (!fresh || this.editor !== editor || this.unsaved() || this.saving || fresh.rev === editor.doc.round.rev) return;
 		// Keep the caret in the cell it is in, if that cell is still there.
 		const grid = editor.grid;
-		const at = grid.focusedId;
-		const active = document.activeElement;
-		const offset = at && active && active.classList && active.classList.contains('cell-text') ? caretOffset(active) : null;
+		const place = grid.caretPlace();
 		this.muted = true;
 		try {
 			editor.doc.replace(fresh, { keepFocus: true });
 		} finally {
 			this.muted = false;
 		}
-		if (at && grid.has(at)) grid.focusCell(at, offset === null ? 'end' : offset);
+		if (place && grid.has(place.id)) grid.focusCell(place.id, place.offset === null ? 'end' : place.offset);
 		this.toast('Updated with changes made in another window.');
 	}
 

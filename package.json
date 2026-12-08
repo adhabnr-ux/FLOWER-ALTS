@@ -1,6 +1,6 @@
 {
   "name": "petal-flow",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Petal: a fast, zero-dependency debate flowing app that runs anywhere. An alternative to Flower.",
   "license": "GPL-3.0-only",

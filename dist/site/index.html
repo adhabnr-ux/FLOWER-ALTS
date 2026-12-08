@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WloWnxVBX7VhCUB8l/4x2grzfvAz9vPLywaB3SX4Pnw='; style-src 'sha256-Yts6wIZdYDC5DkbYicfAGOeTvWf+w6+uYiIbaVuQCvU='; img-src data: blob:; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types petal">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-2QAsGqejZLtIJqngDYrY6a9hO1EBDcCAgSDXHM/ihAw='; style-src 'sha256-Yts6wIZdYDC5DkbYicfAGOeTvWf+w6+uYiIbaVuQCvU='; img-src data: blob:; connect-src 'none'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types petal">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
@@ -1764,7 +1764,7 @@ margin: 10mm;
 <body>
 <div id="app"><p class="boot">Starting Petal…</p></div>
 <noscript><p class="boot">Petal needs JavaScript to run. It is a single self-contained page and makes no network requests.</p></noscript>
-<script>/*! Petal 1.0.1 (ba487d1f1c) | GPL-3.0-only | github.com/adhabnr-ux/FLOWER-ALTS */
+<script>/*! Petal 1.0.2 (bcfa997cba) | GPL-3.0-only | github.com/adhabnr-ux/FLOWER-ALTS */
 (function () {
 'use strict';
 const __m = Object.create(null);
@@ -6218,6 +6218,12 @@ setCaret(rec.text, caret === 'start' ? 0 : caret);
 rec.cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 return true;
 }
+caretPlace() {
+const el = document.activeElement;
+if (!el || !el.classList || !el.classList.contains('cell-text') || !this.body.contains(el)) return null;
+const node = el.closest('.node');
+return node ? { id: node.dataset.id, offset: caretOffset(el) } : null;
+}
 focusTitle() {
 this.title.focus();
 this.title.select();
@@ -6876,12 +6882,14 @@ on: {
 change: () => {
 const title = this.titleInput.value.trim();
 if (title !== this.round.title) this.doc.apply({ op: 'meta', props: { title } });
+else this.renderSide();
 },
 keydown: (e) => {
 if (e.key === 'Enter') this.titleInput.blur();
 }
 }
 });
+this.shownTitle = this.round.title; // what the title box was last filled with
 this.metaLine = h('button', { class: 'round-meta', type: 'button', title: 'Round details', on: { click: () => app.run('round.details') } });
 this.tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Flows', 'aria-orientation': 'vertical' });
 this.addBar = h('div', { class: 'add-flow' });
@@ -7043,7 +7051,11 @@ this.grid.setPath(this.grid.focusedId);
 }
 renderSide() {
 const round = this.round;
-if (document.activeElement !== this.titleInput) this.titleInput.value = round.title;
+const typing = document.activeElement === this.titleInput && this.titleInput.value !== this.shownTitle;
+if (!typing) {
+if (this.titleInput.value !== round.title) this.titleInput.value = round.title;
+this.shownTitle = round.title;
+}
 const m = round.meta;
 const bits = [this.format.name, m.tournament, m.round, m.opponent ? 'vs ' + m.opponent : '', m.judge ? 'judge ' + m.judge : '', m.side, m.result].filter(Boolean);
 this.metaLine.textContent = bits.join(' · ');
@@ -7510,8 +7522,8 @@ const { cellsBeyond, setColumns } = __m['./commands.js'];
 const { settingRange, settingsFile, defaultSettings } = __m['./settings.js'];
 const { MAX_IMPORT_BYTES } = __m['./importer.js'];
 const { openDialog, confirmDialog, toast, field, checkbox, select, keyLabel } = __m['./ui.js'];
-const APP_VERSION = '1.0.1';
-const APP_BUILD = 'ba487d1f1c';
+const APP_VERSION = '1.0.2';
+const APP_BUILD = 'bcfa997cba';
 const REPO_URL = 'https://github.com/adhabnr-ux/FLOWER-ALTS';
 function pickFlows(round, flowIds) {
 const out = clone(round);
@@ -8522,7 +8534,7 @@ __m['./selftest.js'] = { runSelfTest };
 })();
 // ---- app.js
 (function () {
-const { h, clear, download, readFileText, caretOffset } = __m['./dom.js'];
+const { h, clear, download, readFileText } = __m['./dom.js'];
 const { debounce, isObject, uid } = __m['./util.js'];
 const { Doc, newRound, reidRound } = __m['./model.js'];
 const { getFormat } = __m['./formats.js'];
@@ -8781,7 +8793,7 @@ this.saving--;
 }
 if (this.reloadWanted && !this.saving) {
 this.reloadWanted = false;
-if (!this.dirty) this.reloadFromStore();
+if (!this.unsaved()) this.reloadFromStore();
 }
 });
 return this.saveChain;
@@ -8820,7 +8832,7 @@ const msg = e.data;
 if (!isObject(msg) || msg.from === this.tabId) return;
 if (msg.type === 'saved' && this.editor && this.editor.doc.id === msg.id) {
 if (this.saving) this.reloadWanted = true;
-else if (!this.dirty) this.reloadFromStore();
+else if (!this.unsaved()) this.reloadFromStore();
 } else if ((msg.type === 'saved' || msg.type === 'library') && this.library) this.library.reload();
 });
 }
@@ -8835,8 +8847,12 @@ catchUp() {
 if (!this.store) return;
 if (this.editor) {
 if (this.saving) this.reloadWanted = true;
-else if (!this.dirty) this.reloadFromStore();
+else if (!this.unsaved()) this.reloadFromStore();
 } else if (this.library) this.library.refreshIfChanged();
+}
+unsaved() {
+if (this.editor) this.editor.commitNotes.flush();
+return this.dirty;
 }
 async reloadFromStore() {
 const editor = this.editor;
@@ -8845,18 +8861,16 @@ const id = editor.doc.id;
 const stored = await this.store.roundRev(id).catch(() => null);
 if (stored === null || this.editor !== editor || stored === (editor.doc.round.rev || 0)) return;
 const fresh = await this.store.getRound(id).catch(() => null);
-if (!fresh || this.editor !== editor || this.dirty || this.saving || fresh.rev === editor.doc.round.rev) return;
+if (!fresh || this.editor !== editor || this.unsaved() || this.saving || fresh.rev === editor.doc.round.rev) return;
 const grid = editor.grid;
-const at = grid.focusedId;
-const active = document.activeElement;
-const offset = at && active && active.classList && active.classList.contains('cell-text') ? caretOffset(active) : null;
+const place = grid.caretPlace();
 this.muted = true;
 try {
 editor.doc.replace(fresh, { keepFocus: true });
 } finally {
 this.muted = false;
 }
-if (at && grid.has(at)) grid.focusCell(at, offset === null ? 'end' : offset);
+if (place && grid.has(place.id)) grid.focusCell(place.id, place.offset === null ? 'end' : place.offset);
 this.toast('Updated with changes made in another window.');
 }
 onKeyDown(e) {

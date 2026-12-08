@@ -61,6 +61,10 @@ checksum written into the installer, puts them in Petal's own folder in your use
 adds a launcher that opens Petal in its own window using a browser you already have (Chrome,
 Edge, Brave, Chromium or Vivaldi; without one of those it opens in your default browser).
 
+On a Mac, the Petal app in `~/Applications` is put together on your Mac by macOS's own tools,
+around Apple's own app program, so it runs natively on Apple Silicon and on Intel Macs alike
+(no Rosetta needed, and no downloaded program).
+
 It does **not** ask for a password or administrator rights, install a browser or anything else,
 run in the background, change system settings, or collect anything. If a download is incomplete
 or has been altered, it stops and changes nothing. You can read it first: [`install.sh`](install.sh)

@@ -90,5 +90,6 @@ back to.
   you come back to it. If both had unsaved changes, the one saved last is kept, a notice says
   so, and the other is in History under "Saved from another window".
 - **The installed app will not open**: run the install command again. It repairs the app and
-  leaves your rounds alone.
+  leaves your rounds alone. If it still will not open, the one-line file `last-start` in
+  Petal's folder says when it last tried and in which browser; include it when you report it.
 - Anything else: <https://github.com/adhabnr-ux/FLOWER-ALTS/issues>.

@@ -95,12 +95,14 @@ export class Editor {
 				change: () => {
 					const title = this.titleInput.value.trim();
 					if (title !== this.round.title) this.doc.apply({ op: 'meta', props: { title } });
+					else this.renderSide();
 				},
 				keydown: (e) => {
 					if (e.key === 'Enter') this.titleInput.blur();
 				}
 			}
 		});
+		this.shownTitle = this.round.title; // what the title box was last filled with
 		this.metaLine = h('button', { class: 'round-meta', type: 'button', title: 'Round details', on: { click: () => app.run('round.details') } });
 		this.tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Flows', 'aria-orientation': 'vertical' });
 		this.addBar = h('div', { class: 'add-flow' });
@@ -285,7 +287,12 @@ export class Editor {
 
 	renderSide() {
 		const round = this.round;
-		if (document.activeElement !== this.titleInput) this.titleInput.value = round.title;
+		// A title that is being typed is left alone; one that is only being looked at is kept current.
+		const typing = document.activeElement === this.titleInput && this.titleInput.value !== this.shownTitle;
+		if (!typing) {
+			if (this.titleInput.value !== round.title) this.titleInput.value = round.title;
+			this.shownTitle = round.title;
+		}
 		const m = round.meta;
 		const bits = [this.format.name, m.tournament, m.round, m.opponent ? 'vs ' + m.opponent : '', m.judge ? 'judge ' + m.judge : '', m.side, m.result].filter(Boolean);
 		this.metaLine.textContent = bits.join(' · ');

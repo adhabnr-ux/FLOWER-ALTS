@@ -36,7 +36,7 @@ fingerprint() {
 
 if [ "$OS" = mac ]; then
 	DATA="$HOME/Library/Application Support/PetalFlow"
-	LAUNCHER="$HOME/Applications/Petal.app/Contents/MacOS/petal"
+	LAUNCHER="$HOME/Applications/Petal.app/Contents/Resources/petal"
 	FLOWER_DIRS="Applications/Flower.app|.flower-desktop|Library/Application Support/Flower"
 else
 	DATA="$HOME/.local/share/petalflow"
@@ -130,6 +130,10 @@ same "the launcher's own self-test passes" "$("$LAUNCHER" --selftest 2>&1)" "pas
 if [ "$OS" = mac ]; then
 	check "the app bundle is valid" plutil -lint "$HOME/Applications/Petal.app/Contents/Info.plist"
 	check "macOS can read its icon" sips -g pixelWidth "$HOME/Applications/Petal.app/Contents/Resources/petal.icns"
+	same "the app is built around Apple's own applet program" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$HOME/Applications/Petal.app/Contents/Info.plist" 2>&1)" "applet"
+	printf '        %s\n' "$(file "$HOME/Applications/Petal.app/Contents/MacOS/applet" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+	check "which runs on this Mac's own processor ($(uname -m))" bash -c "file '$HOME/Applications/Petal.app/Contents/MacOS/applet' | grep -q \"\$(uname -m)\""
+	check "macOS accepts the app's signature" codesign --verify --strict "$HOME/Applications/Petal.app"
 fi
 OUT=$(sh -c "$PLAIN -s -- --check" 2>&1)
 same "the published --check command confirms the install" "$?" 0
@@ -146,14 +150,37 @@ diagnose() {
 		echo "system: $(uname -srm) $(sw_vers -productVersion 2>/dev/null)"
 		echo "processes:"
 		ps axo pid,ppid,etime,command | grep -e 'user-data-dir' -e '[Pp]etal' | grep -v -e grep -e smoke.sh | cut -c1-300 | head -n 30
+		echo "Petal's note of the start: $(cat "$DATA/last-start" 2>&1)"
 		echo "Petal's folder:"
-		find "$DATA" -maxdepth 4 2>/dev/null | head -n 80
+		find "$DATA" -maxdepth 4 2>/dev/null | head -n 40
+		if [ "$OS" = mac ]; then
+			echo "how macOS sees the apps involved:"
+			lsappinfo list 2>/dev/null | grep -i -A 5 -e '"Google Chrome"' -e 'petal' -e 'applet' | cut -c1-220 | head -n 40
+			echo "Rosetta: $(pgrep -lf oahd 2>/dev/null | head -n 3 | tr '\n' ' ')"
+			dg_pid=$(pgrep -f -- "--user-data-dir=$DATA/profiles" | head -n 1)
+			if [ -n "$dg_pid" ]; then
+				echo "where the browser (process $dg_pid) is waiting:"
+				sample "$dg_pid" 1 2>/dev/null | sed -n '/^Call graph:/,/^Total number in stack/p' | cut -c1-200 | head -n 60
+			fi
+			echo "the system's log, last lines:"
+			log show --last 3m --style compact --predicate '(process == "Google Chrome") OR (process == "open") OR (process == "applet") OR (process == "oahd") OR (eventMessage CONTAINS[c] "petal")' 2>/dev/null | tail -n 40 | cut -c1-260
+		fi
 	} | sed 's/^/        | /'
+	if [ "$OS" = mac ]; then
+		# What was on the screen, small enough to print here (decode with: base64 -d > screen.jpg).
+		dg_shot=$(mktemp -d "${TMPDIR:-/tmp}/petal-shot.XXXXXX")
+		if screencapture -x "$dg_shot/screen.png" >/dev/null 2>&1 && sips -Z 1100 -s format jpeg -s formatOptions 45 "$dg_shot/screen.png" --out "$dg_shot/screen.jpg" >/dev/null 2>&1; then
+			echo "        -----BEGIN SCREEN JPEG-----"
+			base64 <"$dg_shot/screen.jpg" | fold -w 160
+			echo "        -----END SCREEN JPEG-----"
+		fi
+		rm -rf "$dg_shot"
+	fi
 	[ -n "${PETAL_SMOKE_DIAG:-}" ] || return 0
 	mkdir -p "$PETAL_SMOKE_DIAG"
 	if [ "$OS" = mac ]; then
 		screencapture -x "$PETAL_SMOKE_DIAG/screen.png" >/dev/null 2>&1
-		log show --last 4m --style compact --predicate '(process == "Google Chrome") OR (process == "open") OR (process == "petal") OR (eventMessage CONTAINS[c] "petal")' 2>/dev/null | tail -n 300 >"$PETAL_SMOKE_DIAG/system.log"
+		log show --last 4m --style compact --predicate '(process == "Google Chrome") OR (process == "open") OR (process == "applet") OR (eventMessage CONTAINS[c] "petal")' 2>/dev/null | tail -n 300 >"$PETAL_SMOKE_DIAG/system.log"
 	fi
 	# Does the same browser show the page when it is started directly, with its own log switched on?
 	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1
@@ -180,6 +207,32 @@ diagnose() {
 	rm -rf "$dg_dir"
 	return 0
 }
+# For the record: how this Mac starts an app whose program is a bare script. (Petal's app is not
+# one, because on Apple Silicon such an app is started under Rosetta, and so is its browser.)
+probe_script_app() {
+	pr_dir=$(mktemp -d "${TMPDIR:-/tmp}/petal-probe.XXXXXX") || return 0
+	mkdir -p "$pr_dir/Probe.app/Contents/MacOS"
+	printf '#!/bin/sh\nsysctl -n sysctl.proc_translated >"%s/out" 2>/dev/null || echo intel >"%s/out"\n' "$pr_dir" "$pr_dir" >"$pr_dir/Probe.app/Contents/MacOS/probe"
+	chmod +x "$pr_dir/Probe.app/Contents/MacOS/probe"
+	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+		'<key>CFBundleExecutable</key><string>probe</string>' '<key>CFBundleIdentifier</key><string>io.github.adhabnr-ux.petal.probe</string>' \
+		'<key>CFBundlePackageType</key><string>APPL</string>' '<key>LSUIElement</key><true/>' '</dict></plist>' >"$pr_dir/Probe.app/Contents/Info.plist"
+	open "$pr_dir/Probe.app" >/dev/null 2>&1 &
+	pr_n=0
+	while [ ! -s "$pr_dir/out" ] && [ "$pr_n" -lt 30 ]; do
+		sleep 1
+		pr_n=$((pr_n + 1))
+	done
+	case "$(cat "$pr_dir/out" 2>/dev/null)" in
+		1) pr_how="under Rosetta (translated)" ;;
+		0) pr_how="natively" ;;
+		intel) pr_how="natively (this is an Intel Mac)" ;;
+		*) pr_how="not at all within 30 seconds" ;;
+	esac
+	printf '        for the record, an app whose program is a bare script is started %s here\n' "$pr_how"
+	pkill -f "$pr_dir/Probe.app" >/dev/null 2>&1
+	rm -rf "$pr_dir"
+}
 if [ "$WHICH" = "the default browser" ]; then
 	printf '  skip  no Chrome, Edge, Brave or Chromium on this machine\n'
 else
@@ -200,8 +253,31 @@ else
 		bad "the app started and opened its storage" "nothing appeared under $DATA/profiles/*/IndexedDB"
 		diagnose
 	fi
+	printf "        Petal's note of the start: %s\n" "$(cat "$DATA/last-start" 2>&1)"
+	same "Petal was started as a native program, not a translated one" "$(cut -d'|' -f2 "$DATA/last-start" 2>/dev/null)" "native"
+	same "in the browser it said it would use" "$(cut -d'|' -f4 "$DATA/last-start" 2>/dev/null)" "$WHICH"
 	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
 	sleep 3
+	if [ "$OS" = mac ]; then
+		# Opening it a second time (as from Launchpad, with the first window closed) works too.
+		rm -f "$DATA/last-start"
+		open "$HOME/Applications/Petal.app"
+		n=0
+		while ! pgrep -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 && [ "$n" -lt 60 ]; do
+			sleep 1
+			n=$((n + 1))
+		done
+		check "it opens again after being closed (after ${n}s)" pgrep -f -- "--user-data-dir=$DATA/profiles"
+		n=0
+		while pgrep -f "Petal.app/Contents/MacOS/applet" >/dev/null 2>&1 && [ "$n" -lt 15 ]; do
+			sleep 1
+			n=$((n + 1))
+		done
+		check_not "the little app that starts it does not stay running" pgrep -f "Petal.app/Contents/MacOS/applet"
+		pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
+		sleep 3
+		probe_script_app
+	fi
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -248,6 +324,13 @@ if curl -fsSL -o "$TMPD/install.sh" "$RAW/$REF/install.sh" && sudo -n true 2>/de
 	same "the published installer still installs" "$RC" 0
 	same "and what it installed is the verified release" "$(sha "$DATA/app/petal.html" 2>/dev/null)" "$WANT_HTML"
 	[ "$RC" -eq 0 ] || printf '%s\n' "$OUT" | sed 's/^/        | /'
+	# (The system's name lookups can take a few seconds to notice that the block is gone.)
+	n=0
+	until curl -fsSL --max-time 30 -o /dev/null "$RAW/$REF/install.sh" 2>/dev/null; do
+		n=$((n + 1))
+		[ "$n" -ge 20 ] && break
+		sleep 3
+	done
 	check "GitHub's file server is reachable again" curl -fsSL --max-time 60 -o /dev/null "$RAW/$REF/install.sh"
 	OUT=$(sh "$TMPD/install.sh" --purge 2>&1)
 	same "and it uninstalls cleanly" "$?" 0
