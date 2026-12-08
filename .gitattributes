@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+# The release files are checksummed byte for byte: never let git touch their line endings.
+dist/** -text linguist-generated=true
+package-lock.json linguist-generated=true

@@ -1,0 +1,154 @@
+name: CI
+
+# Everything is checked on real Linux, macOS and Windows machines: the app's own tests, the built
+# file in three browser engines, both installers in throwaway user folders, and finally the
+# published install commands themselves, run exactly as the README gives them.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 1' # weekly: the published commands still work
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests and release checks (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22]
+        include:
+          - os: ubuntu-latest
+            node: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Unit tests
+        run: node --test "tests/unit/*.test.mjs"
+      - name: dist/ is exactly what the sources build
+        run: node build/build.mjs --check
+      - name: docs/reference.md is current
+        run: node build/docs.mjs --check
+      - name: The installers are pinned to this release
+        run: node build/pin.mjs --check
+
+  browsers:
+    name: Browser tests (${{ matrix.browser }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, browser: chromium }
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: ubuntu-latest, browser: webkit }
+          - { os: macos-latest, browser: chromium }
+          - { os: macos-latest, browser: webkit }
+          - { os: windows-latest, browser: chromium }
+          - { os: windows-latest, browser: firefox }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Browser tests
+        run: node --test --test-concurrency=1 "tests/e2e/*.test.mjs"
+        env:
+          PETAL_BROWSER: ${{ matrix.browser }}
+
+  installer-unix:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: More shells to test under
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish dash desktop-file-utils
+      - name: More shells to test under
+        if: runner.os == 'macOS'
+        run: brew install fish || true
+      - name: Installer tests
+        run: bash tests/installer/test-install.sh
+        env:
+          PETAL_REQUIRE_BROWSER: '1'
+
+  installer-windows:
+    name: Installer (Windows, ${{ matrix.shell }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer tests (Windows PowerShell 5.1)
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: .\tests\installer\test-install.ps1
+      - name: Installer tests (PowerShell 7)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: .\tests\installer\test-install.ps1
+
+  # The real thing: the commands from the README, downloading from GitHub, on a real machine,
+  # followed by opening the installed app and uninstalling it again.
+  published-unix:
+    name: Published command (${{ matrix.os }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: More shells to test under
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish dash xvfb
+      - name: Run the published commands
+        run: bash tests/installer/smoke.sh
+        env:
+          # A push is tested at its own commit; the weekly and manual runs test what people get.
+          PETAL_SMOKE_REF: ${{ (github.event_name == 'push' && github.sha) || 'HEAD' }}
+
+  published-windows:
+    name: Published command (Windows, ${{ matrix.shell }})
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    env:
+      PETAL_SMOKE_REF: ${{ (github.event_name == 'push' && github.sha) || 'HEAD' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the published commands (Windows PowerShell 5.1)
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: .\tests\installer\smoke.ps1
+      - name: Run the published commands (PowerShell 7)
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: .\tests\installer\smoke.ps1

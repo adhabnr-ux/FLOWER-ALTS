@@ -1,0 +1,691 @@
+// Whole rounds, in a real browser: importing from Flower, exporting, sharing, finding, the trash,
+// history, timers, several flows, several windows.
+
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { session, open, newRound, picture, focusedText, modKey, saved, download, importText, closeBrowser, fixture } from './helpers.mjs';
+import { fromFlower } from '../../src/js/flower.js';
+import { sanitizeRound } from '../../src/js/model.js';
+import { picture as modelPicture } from '../unit/helpers.mjs';
+
+after(closeBrowser);
+
+const flowerV1 = JSON.parse(fixture('flower-v1.json'));
+const flowerV0 = JSON.parse(fixture('flower-v0-calzone.json'));
+
+/** What Flower's own data says about a file: flow names, and every cell's text in tree order. */
+function flowerOutline(data) {
+	const out = [];
+	const walk = (id, depth) => {
+		const node = data.nodes[id];
+		const v = node.value;
+		if (v.tag === 'flow') out.push('# ' + v.content + (v.invert ? ' (inverted)' : '') + ' | ' + v.columns.join(','));
+		else out.push('  '.repeat(depth) + (v.empty ? '(spacer)' : v.isExtension ? '(ext)' : v.content) + (v.bold ? ' *b' : '') + (v.crossed ? ' *x' : ''));
+		for (const kid of node.children) walk(kid, depth + 1);
+	};
+	for (const flow of data.nodes.root.children) walk(flow, 0);
+	return out.join('\n');
+}
+
+async function tabNames(page) {
+	return page.locator('.tab .tab-name').allTextContents();
+}
+
+test('a Flower file opens with everything in place, and goes back out as a Flower file', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		// through the file picker, as someone coming from Flower would
+		const path = join(s.downloads, 'State finals_R3.json');
+		writeFileSync(path, fixture('flower-v1.json'));
+		await page.getByRole('button', { name: 'Import from Flower or a file' }).click();
+		const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: /Choose a file/ }).click()]);
+		await chooser.setFiles(path);
+		await page.waitForSelector('.editor .cell-text');
+
+		const expected = fromFlower(flowerV1, { title: 'State finals R3' });
+		assert.equal(await page.locator('.round-title').inputValue(), 'State finals R3');
+		assert.deepEqual(await tabNames(page), expected.flows.map((id) => expected.nodes[id].name));
+		assert.equal(await picture(page), modelPicture(expected, expected.flows[0]));
+		await page.locator('.tab').nth(1).click();
+		assert.equal(await picture(page), modelPicture(expected, expected.flows[1]));
+		assert.match(await page.locator('.notes-area').inputValue(), /\S/, 'Flower’s side notes come along');
+
+		// and back out: Flower gets the same flows, cells and formatting it wrote
+		await page.getByRole('button', { name: 'Export…' }).click();
+		const out = await download(s, () => page.getByRole('button', { name: /^Flower file/ }).click());
+		assert.equal(out.name, 'State finals R3.flower.json');
+		const again = JSON.parse(out.data.toString('utf8'));
+		assert.equal(again.version, 1);
+		assert.equal(flowerOutline(again), flowerOutline(flowerV1));
+		assert.equal(again.sideDocText, flowerV1.sideDocText);
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('an old-format Flower file pastes straight in', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await importText(page, fixture('flower-v0-calzone.json'));
+		await page.waitForSelector('.editor .cell-text');
+		const expected = fromFlower(flowerV0, {});
+		assert.equal(await page.locator('.round-title').inputValue(), 'Imported from Flower');
+		assert.deepEqual(await tabNames(page), expected.flows.map((id) => expected.nodes[id].name));
+		assert.equal(await picture(page), modelPicture(expected, expected.flows[0]));
+		assert.ok((await picture(page)).includes('Calzones have bread according - Merriam Webster'));
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('things that are not flows are refused politely, and nothing they contain runs', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		for (const [text, message] of [
+			['{"not": "a flow"}', /not a Petal file, a Flower file, or a share code/],
+			['{ broken json', /not valid JSON/],
+			['just some words', /not a Petal file/],
+			['petal1.!!!!', /not a Petal file|Share code/]
+		]) {
+			await importText(page, text);
+			await page.getByText(message).first().waitFor();
+			await page.keyboard.press('Escape');
+			await page.locator('dialog[open]').waitFor({ state: 'detached' }).catch(() => {});
+		}
+		// a hostile "round": script-looking text, a prototype key, absurd values
+		const hostile = {
+			app: 'petal',
+			schema: 1,
+			id: 'r-evil',
+			title: '<img src=x onerror="window.__xss=1">',
+			flows: ['f1', '__proto__'],
+			meta: { format: 'policy', tags: ['<script>window.__xss=1</script>'] },
+			nodes: {
+				f1: { id: 'f1', kind: 'flow', name: '<b>flow</b>', columns: ['<i>1AC</i>', '1NC'], kids: ['c1', 'c1', 'missing', 'f1'] },
+				c1: { id: 'c1', kind: 'cell', parent: 'f1', text: '<script>window.__xss=1</script><img src=x onerror="window.__xss=1">', kids: ['f1', 'c1'], hl: 99 }
+			}
+		};
+		// JSON text can carry a real "__proto__" key, which an object literal cannot
+		await importText(page, JSON.stringify(hostile).replace('"c1":{', '"__proto__":{"polluted":true,"kind":"flow","kids":[]},"c1":{'));
+		await page.waitForSelector('.editor .cell-text');
+		assert.equal(await page.evaluate(() => window.__xss), undefined);
+		assert.equal(await page.evaluate(() => ({}).polluted), undefined);
+		assert.equal(await page.locator('.cell-text img, .cell-text script, .tab img, .col-name i').count(), 0);
+		assert.equal(await picture(page), '<script>window.__xss=1</script><img src=x onerror="window.__xss=1">');
+		assert.equal(await page.locator('.round-title').inputValue(), '<img src=x onerror="window.__xss=1">');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('every export format downloads and holds the round', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await page.getByRole('button', { name: 'Open a sample round' }).click();
+		await page.waitForSelector('.editor .cell-text');
+		const first = await picture(page);
+		const names = await tabNames(page);
+		assert.equal(names.length, 2);
+		await page.getByRole('button', { name: 'Export…' }).click();
+		const option = (title) => page.locator('.option', { has: page.locator('.option-title', { hasText: new RegExp('^' + title + '$') }) });
+
+		const petal = await download(s, () => option('Petal file').click());
+		assert.match(petal.name, /\.petal\.json$/);
+		const round = sanitizeRound(JSON.parse(petal.data.toString('utf8')));
+		assert.equal(modelPicture(round, round.flows[0]), first);
+
+		const xlsx = await download(s, () => option('Excel workbook').click());
+		assert.match(xlsx.name, /\.xlsx$/);
+		assert.equal(xlsx.data.subarray(0, 4).toString('latin1'), 'PK\u0003\u0004');
+		const sheetNames = xlsx.data.toString('latin1');
+		assert.ok(sheetNames.includes('xl/workbook.xml') && sheetNames.includes('xl/worksheets/sheet2.xml'));
+
+		const zip = await download(s, () => option('CSV').click());
+		assert.match(zip.name, / csv\.zip$/);
+		const zipText = zip.data.toString('utf8');
+		for (const name of names) assert.ok(zipText.includes(name.replace(/[:/]/g, '-') + '.csv') || zipText.includes('.csv'), 'one CSV per flow');
+
+		const md = await download(s, () => option('Markdown').click());
+		const mdText = md.data.toString('utf8');
+		for (const name of names) assert.ok(mdText.includes(name), 'Markdown names ' + name);
+		const txt = await download(s, () => option('Plain text').click());
+		assert.ok(txt.data.toString('utf8').includes(names[0]));
+
+		// one flow only: a single .csv, named after the flow
+		await page.getByLabel(/Only the flow that is open/).check();
+		const csv = await download(s, () => option('CSV').click());
+		assert.match(csv.name, /\.csv$/);
+		const header = csv.data.toString('utf8').replace(/^﻿/, '').split(/\r?\n/)[0];
+		assert.ok(header.includes('1AC') && header.includes('2AR'), header);
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('a share code carries a round to another computer', async () => {
+	const a = await session();
+	const b = await session();
+	try {
+		await open(a.page);
+		await a.page.getByRole('button', { name: 'Open a sample round' }).click();
+		await a.page.waitForSelector('.editor .cell-text');
+		const original = await picture(a.page);
+		await a.page.getByRole('button', { name: 'Share with a code or link' }).click();
+		const area = a.page.getByLabel('Share code');
+		await a.page.waitForFunction(() => /^petal[01]\./.test(document.querySelector('textarea[aria-label="Share code"]').value));
+		const code = await area.inputValue();
+		assert.match(code, /^petal[01]\.[A-Za-z0-9_-]+$/);
+
+		await open(b.page);
+		await importText(b.page, '  here you go: ' + code + '\n');
+		await b.page.waitForSelector('.editor .cell-text');
+		assert.equal(await picture(b.page), original);
+		assert.equal(await b.page.locator('.round-title').inputValue(), await a.page.locator('.round-title').inputValue());
+
+		// importing the same thing twice does not make a second copy
+		await importText(b.page, code);
+		await b.page.getByText('That round is already here').waitFor();
+		await b.page.getByRole('button', { name: 'All rounds' }).click();
+		await b.page.waitForSelector('.round-card');
+		assert.equal(await b.page.locator('.round-card').count(), 1);
+		assert.deepEqual([...a.problems, ...b.problems], []);
+	} finally {
+		await a.close();
+		await b.close();
+	}
+});
+
+test('find walks the matches in this flow and in the whole round', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await page.getByRole('button', { name: 'Open a sample round' }).click();
+		await page.waitForSelector('.editor .cell-text');
+		const mod = await modKey(page);
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press(`${mod}+f`);
+		await page.locator('.find-input').fill('zzzz-no-such');
+		await page.waitForFunction(() => /^(0|No)/.test(document.querySelector('.find-count').textContent));
+		assert.equal(await page.locator('.cell.hit').count(), 0);
+
+		// pick a word that really is in the sample, from the second flow, to exercise round scope
+		await page.locator('.tab').nth(1).click();
+		const word = await page.evaluate(() => {
+			const texts = [...document.querySelectorAll('.cell-text')].map((c) => c.textContent).filter((t) => t.length > 3);
+			return texts[0].split(/\s+/).find((w) => w.length > 3) || texts[0];
+		});
+		await page.locator('.tab').first().click();
+		await page.keyboard.press(`${mod}+f`);
+		await page.locator('.find-input').fill(word);
+		await page.locator('.findbar .chip').click(); // widen to every flow
+		await page.waitForFunction(() => /\d+ of \d+|\d+\/\d+/.test(document.querySelector('.find-count').textContent));
+		const seen = new Set();
+		for (let i = 0; i < 12; i++) {
+			await page.keyboard.press('Enter');
+			const current = page.locator('.cell.hit-current .cell-text');
+			if (await current.count()) seen.add(await current.first().textContent());
+		}
+		assert.ok(seen.size >= 1);
+		for (const text of seen) assert.ok(text.toLowerCase().includes(word.toLowerCase()), text + ' should contain ' + word);
+		await page.keyboard.press('Escape');
+		assert.equal(await page.locator('.findbar').isHidden(), true);
+		assert.equal(await page.locator('.cell.hit').count(), 0);
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('unanswered arguments are counted, shown and stepped through', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		const kb = page.keyboard;
+		await kb.type('answered');
+		await kb.press('Shift+Enter');
+		await kb.type('the answer');
+		await kb.press('ArrowLeft');
+		await kb.press('Home');
+		await kb.press('ArrowLeft');
+		await kb.press('Control+Enter');
+		await kb.type('dropped one');
+		await kb.press('Enter');
+		await kb.type('dropped two');
+		assert.equal(await picture(page), 'answered\n  the answer\ndropped one\ndropped two');
+		const chip = page.locator('.unanswered-chip');
+		await page.waitForFunction(() => /\d/.test(document.querySelector('.unanswered-chip').textContent));
+		const before = Number((await chip.textContent()).match(/\d+/)[0]);
+		assert.ok(before >= 2, 'at least the two dropped arguments: ' + (await chip.textContent()));
+		await chip.click();
+		assert.equal(await chip.getAttribute('aria-pressed'), 'true');
+		const marked = await page.locator('.cell.unanswered .cell-text').allTextContents();
+		assert.ok(marked.includes('dropped one') && marked.includes('dropped two'));
+		assert.ok(!marked.includes('answered'));
+		await kb.press('Alt+u');
+		const firstStop = await focusedText(page);
+		await kb.press('Alt+u');
+		assert.notEqual(await focusedText(page), firstStop);
+		assert.ok(marked.includes(firstStop));
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('the command palette runs commands and opens rounds; settings persist', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		const mod = await modKey(page);
+		await newRound(page);
+		await page.locator('.round-title').fill('Semifinal vs Northside');
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.type('x');
+		await saved(page);
+
+		await page.keyboard.press(`${mod}+k`);
+		await page.locator('.palette input').fill('light dark');
+		const themeBefore = await page.evaluate(() => document.documentElement.dataset.theme);
+		await page.keyboard.press('Enter');
+		await page.waitForFunction((t) => document.documentElement.dataset.theme !== t, themeBefore);
+		assert.equal(await page.locator('dialog.palette[open]').count(), 0);
+
+		// text size by keyboard, then everything survives a reload
+		const size = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font-size').trim());
+		const sizeBefore = await size();
+		await page.keyboard.press(`${mod}+=`);
+		await page.keyboard.press(`${mod}+=`);
+		assert.notEqual(await size(), sizeBefore);
+		const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+		const sizeNow = await size();
+		await page.waitForTimeout(300);
+		await page.reload();
+		await page.waitForFunction(() => document.documentElement.dataset.ready === 'true');
+		assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+		assert.equal(await size(), sizeNow);
+
+		// from the library, the palette finds the round by name
+		await page.getByRole('button', { name: 'All rounds' }).click();
+		await page.waitForSelector('.round-card');
+		await page.keyboard.press(`${mod}+k`);
+		await page.locator('.palette input').fill('northside');
+		await page.locator('.palette-item', { hasText: 'Semifinal vs Northside' }).first().waitFor();
+		await page.keyboard.press('Enter');
+		await page.waitForSelector('.editor .cell-text');
+		assert.equal(await page.locator('.round-title').inputValue(), 'Semifinal vs Northside');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('the settings dialog changes how the app behaves', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		const mod = await modKey(page);
+		await newRound(page);
+		await page.keyboard.type('a');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('b');
+		await page.keyboard.press('ArrowUp');
+		// default (like Flower): Enter moves to the next cell
+		await page.keyboard.press('Enter');
+		assert.equal(await picture(page), 'a\nb');
+		await page.keyboard.press('ArrowUp');
+
+		await page.keyboard.press(`${mod}+,`);
+		const dialog = page.locator('dialog.settings[open]');
+		await dialog.waitFor();
+		await dialog.getByLabel(/Enter always (makes|creates)/).check();
+		await dialog.getByLabel(/shorthand/i).first().uncheck();
+		await dialog.getByRole('button', { name: 'Done' }).click();
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press('End');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('->');
+		assert.equal(await picture(page), 'a\n->\nb');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('the trash keeps deleted rounds until they are restored or removed for good', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		await page.locator('.round-title').fill('Keep me');
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.type('precious');
+		await saved(page);
+		await page.getByRole('button', { name: 'All rounds' }).click();
+		await page.waitForSelector('.round-card');
+
+		// delete from the card menu, undo from the toast
+		await page.locator('.card-menu').click();
+		await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+		await page.locator('.round-card').waitFor({ state: 'detached' });
+		await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+		await page.locator('.round-card').waitFor();
+
+		// delete again, restore from the trash dialog
+		await page.locator('.card-menu').click();
+		await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+		await page.locator('.round-card').waitFor({ state: 'detached' });
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Trash' }).click();
+		const trash = page.locator('dialog[open]');
+		await trash.getByText('Keep me').waitFor();
+		await trash.getByRole('button', { name: 'Restore' }).click();
+		await trash.getByText('The trash is empty.').waitFor();
+		await trash.locator('.btn', { hasText: 'Close' }).click();
+		await page.locator('.round-card').click();
+		await page.waitForSelector('.editor .cell-text');
+		assert.equal(await picture(page), 'precious');
+
+		// delete from inside the round, then remove for good
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Move this round to the trash' }).click();
+		await page.getByRole('heading', { name: 'Welcome to Petal' }).waitFor();
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Trash' }).click();
+		await page.locator('dialog[open]').getByRole('button', { name: 'Delete for good' }).click();
+		await page.locator('dialog[open]').last().getByRole('button', { name: 'Delete for good' }).click();
+		await page.getByText('The trash is empty.').waitFor();
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('history brings back an earlier version, and keeps the one it replaced', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		const mod = await modKey(page);
+		await newRound(page);
+		await page.keyboard.type('version one');
+		await saved(page);
+		await page.keyboard.press(`${mod}+Shift+h`);
+		const history = page.locator('dialog[open]');
+		await history.getByRole('button', { name: 'Save a version now' }).click();
+		await history.locator('.history-row').first().waitFor();
+		await history.locator('.btn', { hasText: 'Close' }).click();
+
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press(`${mod}+a`);
+		await page.keyboard.type('version two, which was a mistake');
+		await saved(page);
+		await page.keyboard.press(`${mod}+Shift+h`);
+		await page.locator('dialog[open]').getByRole('button', { name: 'Restore' }).first().click();
+		await page.getByText('Restored.').waitFor();
+		assert.equal(await picture(page), 'version one');
+		await saved(page);
+		// the version that was replaced is in History too, so restoring can itself be taken back
+		await page.keyboard.press(`${mod}+Shift+h`);
+		const replaced = page.locator('dialog[open] .history-row', { hasText: 'Before restoring an earlier version' });
+		await replaced.first().waitFor();
+		await replaced.first().getByRole('button', { name: 'Restore' }).click();
+		await page.waitForFunction(() => document.querySelector('.cell-text').textContent.startsWith('version two'));
+		assert.equal(await picture(page), 'version two, which was a mistake');
+		await saved(page);
+		await page.reload();
+		await page.waitForSelector('.editor .cell-text');
+		assert.equal(await picture(page), 'version two, which was a mistake');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('several flows: new, rename, switch, reorder by keyboard, delete and undo', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		const mod = await modKey(page);
+		await newRound(page);
+		await page.keyboard.type('on the first flow');
+		await page.keyboard.press('F2');
+		await page.keyboard.type('Advantage');
+		await page.keyboard.press('Enter');
+		assert.equal(await focusedText(page), 'on the first flow');
+		await page.keyboard.press('Alt+Shift+n');
+		await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
+		await page.keyboard.type('Disad');
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('on the second flow');
+		assert.deepEqual(await tabNames(page), ['Advantage', 'Disad']);
+		assert.equal(await picture(page), 'on the second flow');
+
+		await page.keyboard.press('Alt+PageUp');
+		assert.equal(await picture(page), 'on the first flow');
+		await page.keyboard.press('Alt+PageDown');
+		assert.equal(await picture(page), 'on the second flow');
+
+		// delete the open flow from its menu, then bring it back
+		await page.locator('.tab.active .tab-menu').click();
+		await page.getByRole('menuitem', { name: /Delete/ }).click();
+		const confirm = page.locator('dialog[open]');
+		if (await confirm.count()) await confirm.getByRole('button', { name: /Delete/ }).click();
+		await page.waitForFunction(() => document.querySelectorAll('.tab').length === 1);
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press(`${mod}+z`);
+		await page.waitForFunction(() => document.querySelectorAll('.tab').length === 2);
+		assert.deepEqual(await tabNames(page), ['Advantage', 'Disad']);
+		await saved(page);
+		await page.reload();
+		await page.waitForSelector('.editor .cell-text');
+		assert.deepEqual(await tabNames(page), ['Advantage', 'Disad']);
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('timers count down, one at a time, and can be set by typing', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		const speech = page.locator('.timer-speech');
+		const start = await speech.locator('.timer-time').textContent();
+		assert.match(start, /^\d+:\d\d$/);
+		await page.keyboard.press('Alt+t');
+		await page.waitForFunction((t) => document.querySelector('.timer-speech .timer-time').textContent !== t, start, { timeout: 5000 });
+		assert.ok(await speech.evaluate((el) => el.classList.contains('running')));
+		assert.match(await page.title(), /^▶ \d+:\d\d 1AC/, 'the running clock shows in the window title');
+		assert.equal(await focusedText(page), '', 'starting a timer does not take the caret out of the flow');
+
+		// starting prep pauses the speech clock
+		await page.keyboard.press('Alt+9');
+		assert.ok(await page.locator('.timer-prepA').evaluate((el) => el.classList.contains('running')));
+		assert.ok(!(await speech.evaluate((el) => el.classList.contains('running'))));
+		await page.keyboard.press('Alt+9');
+
+		// set a time by typing
+		await speech.locator('.timer-time').click();
+		await page.locator('.timer-edit').fill('0:42');
+		await page.keyboard.press('Enter');
+		assert.equal(await speech.locator('.timer-time').textContent(), '0:42');
+		await page.locator('.timer-prepA .timer-time').click();
+		await page.locator('.timer-edit').fill('90');
+		await page.keyboard.press('Enter');
+		assert.equal(await page.locator('.timer-prepA .timer-time').textContent(), '1:30');
+
+		// the clocks are remembered with the round
+		await page.waitForTimeout(900);
+		await page.reload();
+		await page.waitForSelector('.editor .cell-text');
+		assert.equal(await page.locator('.timer-speech .timer-time').textContent(), '0:42');
+		assert.equal(await page.locator('.timer-prepA .timer-time').textContent(), '1:30');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('two windows on the same round never silently lose work', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		await newRound(page);
+		await page.keyboard.type('from window one');
+		await saved(page);
+		const two = await s.context.newPage();
+		await two.goto(page.url());
+		await two.waitForSelector('.editor .cell-text');
+		assert.equal(await picture(two), 'from window one');
+
+		// window two is idle: it follows what window one saves
+		await page.bringToFront();
+		await page.keyboard.press('Enter');
+		await page.keyboard.type('added in one');
+		await saved(page);
+		await two.waitForFunction(() => document.querySelectorAll('.cell-text').length === 2, null, { timeout: 8000 });
+		assert.equal(await picture(two), 'from window one\nadded in one');
+
+		// both edit before either saves: the later save wins, the other version goes to History
+		await two.locator('.cell-text').first().click();
+		await two.keyboard.press('End');
+		await page.locator('.cell-text').first().click();
+		await page.keyboard.press('End');
+		await two.keyboard.type('2');
+		await page.keyboard.type('1');
+		await page.getByText('This round was also changed in another window').waitFor();
+		await saved(page);
+		await two.waitForFunction(() => document.querySelector('.cell-text').textContent.endsWith('1'), null, { timeout: 8000 });
+		assert.equal((await picture(page)).split('\n')[0], 'from window one1');
+		assert.equal((await picture(two)).split('\n')[0], 'from window one1');
+		const mod = await modKey(page);
+		await page.keyboard.press(`${mod}+Shift+h`);
+		const row = page.locator('dialog[open] .history-row', { hasText: 'Saved from another window' });
+		await row.first().waitFor();
+		await row.first().getByRole('button', { name: 'Open as a copy' }).click();
+		await page.waitForFunction(() => /earlier version/.test(document.querySelector('.round-title').value));
+		assert.equal((await picture(page)).split('\n')[0], 'from window one2', 'the other window’s words are still there to get back');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('the library searches inside flows, sorts, duplicates and backs up', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await open(page);
+		for (const [title, text] of [
+			['Round one', 'hegemony good'],
+			['Round two', 'warming outweighs']
+		]) {
+			await newRound(page);
+			await page.locator('.round-title').fill(title);
+			await page.locator('.cell-text').first().click();
+			await page.keyboard.type(text);
+			await saved(page);
+			await page.getByRole('button', { name: 'All rounds' }).click();
+			await page.waitForSelector('.round-card');
+		}
+		assert.equal(await page.locator('.round-card').count(), 2);
+		const search = page.getByLabel('Search rounds');
+		await search.fill('two');
+		await page.waitForFunction(() => document.querySelectorAll('.round-card').length === 1);
+		assert.equal(await page.locator('.card-title').textContent(), 'Round two');
+		// words that are only inside a flow
+		await search.fill('hegemony');
+		await page.locator('.card-deep').waitFor();
+		assert.equal(await page.locator('.card-title').textContent(), 'Round one');
+		await search.fill('');
+		await page.waitForFunction(() => document.querySelectorAll('.round-card').length === 2);
+
+		await page.getByLabel('Sort rounds').selectOption('title');
+		assert.deepEqual(await page.locator('.card-title').allTextContents(), ['Round one', 'Round two']);
+
+		await page.locator('.card-menu').first().click();
+		await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+		await page.waitForFunction(() => document.querySelectorAll('.round-card').length === 3);
+		assert.ok((await page.locator('.card-title').allTextContents()).includes('Round one copy'));
+
+		// back up everything, wipe, restore
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		const backup = await download(s, () => page.getByRole('menuitem', { name: /Back up everything/ }).click());
+		assert.match(backup.name, /^petal-backup-.*\.json$/);
+		const data = JSON.parse(backup.data.toString('utf8'));
+		assert.equal(data.rounds.length, 3);
+
+		const fresh = await session();
+		try {
+			await open(fresh.page);
+			await importText(fresh.page, backup.data.toString('utf8'));
+			await fresh.page.getByText(/Backup restored: 3 added/).waitFor();
+			assert.equal(await fresh.page.locator('.round-card').count(), 3);
+			// restoring again adds nothing
+			await importText(fresh.page, backup.data.toString('utf8'));
+			await fresh.page.getByText(/3 already here/).waitFor();
+			assert.equal(await fresh.page.locator('.round-card').count(), 3);
+			assert.deepEqual(fresh.problems, []);
+		} finally {
+			await fresh.close();
+		}
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});
+
+test('printing lays every flow out as a table', async () => {
+	const s = await session();
+	const { page } = s;
+	try {
+		await page.addInitScript(() => {
+			window.print = () => {
+				window.__printed = {
+					tables: document.querySelectorAll('#print-root table').length,
+					flagged: document.documentElement.classList.contains('print-flows'),
+					text: document.getElementById('print-root').textContent
+				};
+				window.dispatchEvent(new Event('afterprint'));
+			};
+		});
+		await open(page);
+		await page.getByRole('button', { name: 'Open a sample round' }).click();
+		await page.waitForSelector('.editor .cell-text');
+		const mod = await modKey(page);
+		await page.keyboard.press(`${mod}+p`);
+		await page.waitForFunction(() => window.__printed);
+		const printed = await page.evaluate(() => window.__printed);
+		assert.equal(printed.tables, 2);
+		assert.equal(printed.flagged, true);
+		for (const name of await tabNames(page)) assert.ok(printed.text.includes(name));
+		assert.equal(await page.evaluate(() => document.documentElement.classList.contains('print-flows')), false, 'cleans up after printing');
+		assert.deepEqual(s.problems, []);
+	} finally {
+		await s.close();
+	}
+});

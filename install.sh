@@ -1,0 +1,606 @@
+#!/bin/sh
+# Petal installer for macOS and Linux.
+#
+#   curl -fsSL https://raw.githubusercontent.com/adhabnr-ux/FLOWER-ALTS/HEAD/install.sh | sh
+#
+# What it does, all of it inside your own home folder, with no administrator rights:
+#   1. Downloads Petal (one HTML file, about 300 KB) and its icon over HTTPS.
+#   2. Checks each download against the SHA-256 written in this script, and stops if one differs.
+#   3. Puts the file in Petal's own folder and adds a launcher that opens it in its own window,
+#      using a browser that is already on this computer.
+#
+# What it never does: ask for a password, use sudo, install a browser or any other program,
+# start a background service, change system settings, collect anything, or touch another app.
+# In particular it does not read, change or remove Flower or anything Flower has saved.
+#
+#   update      run the same command again (your rounds are kept)
+#   uninstall   curl -fsSL .../install.sh | sh -s -- --uninstall      (your rounds are kept)
+#   erase       curl -fsSL .../install.sh | sh -s -- --purge          (rounds deleted too)
+#   check       curl -fsSL .../install.sh | sh -s -- --check          (verify what is installed)
+#
+# Written for plain POSIX sh, so it runs the same under sh, bash, dash and zsh.
+
+set -eu
+
+REPO="adhabnr-ux/FLOWER-ALTS"
+
+# ---- pinned by build/pin.mjs: the exact release this installer accepts (do not edit by hand) ----
+PETAL_VERSION="1.0.0"
+PETAL_REF="0123456789abcdef0123456789abcdef01234567"
+SHA_HTML="ae9c8d79927fe497deda59b651ae50084536eb197f30745de0df75fefb8e4b61"
+SHA_ICNS="566997ac4fd0f68a51aaf48a2795fa2822c83ee23c805a834e2d6960ab16a560"
+SHA_PNG="1f7023f61567bc7422b319e23528fbf722f249b6a39d54b6adf00f50fe05294f"
+# ---- end pinned ----
+
+MARKER_TEXT="Installed by Petal's install.sh (https://github.com/$REPO). Safe to delete."
+
+# Everything is inside main, and main is called on the last line: if the download of this script
+# is cut off part-way, nothing runs.
+main() {
+	action="${PETAL_ACTION:-install}"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--install) action=install ;;
+			--uninstall) action=uninstall ;;
+			--purge) action=purge ;;
+			--check) action=check ;;
+			--version) printf 'Petal installer %s\n' "$PETAL_VERSION"; return 0 ;;
+			-h | --help) usage; return 0 ;;
+			*) die "unknown option: $1 (try --help)" ;;
+		esac
+		shift
+	done
+
+	if [ -t 1 ]; then BOLD=$(printf '\033[1m'); DIM=$(printf '\033[2m'); RESET=$(printf '\033[0m'); else BOLD=''; DIM=''; RESET=''; fi
+
+	case "$(uname -s 2>/dev/null || echo unknown)" in
+		Darwin) OS=mac ;;
+		Linux) OS=linux ;;
+		*) die "this installer is for macOS and Linux. On Windows use the PowerShell command in the README; anywhere else, open the web edition or the single petal.html file in a browser." ;;
+	esac
+
+	if [ "$(id -u)" -eq 0 ] && [ "${PETAL_ALLOW_ROOT:-}" != 1 ]; then
+		die "do not run this with sudo or as root. Petal installs into your own home folder and needs no special rights."
+	fi
+	case "${HOME:-}" in
+		/*) ;;
+		*) die "HOME is not set to a folder, so there is nowhere to install to." ;;
+	esac
+	[ -d "$HOME" ] && [ -w "$HOME" ] || die "your home folder ($HOME) cannot be written to."
+
+	if [ "$OS" = mac ]; then
+		DATA="$HOME/Library/Application Support/PetalFlow"
+		APPS="$HOME/Applications"
+	else
+		DATA="${XDG_DATA_HOME:-$HOME/.local/share}/petalflow"
+		BIN_DIR="$HOME/.local/bin"
+		DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+	fi
+	APP_DIR="$DATA/app"
+
+	case "$action" in
+		install) do_install ;;
+		uninstall) do_uninstall keep ;;
+		purge) do_uninstall purge ;;
+		check) do_check ;;
+		*) die "unknown action: $action" ;;
+	esac
+}
+
+usage() {
+	cat <<'EOF'
+Petal installer (macOS and Linux)
+
+  sh install.sh               install, or update to this version (your rounds are kept)
+  sh install.sh --uninstall   remove the app; your rounds stay on this computer
+  sh install.sh --purge       remove the app and delete your rounds
+  sh install.sh --check       verify the installed copy against this installer's checksums
+  sh install.sh --version
+
+Environment:
+  PETAL_BROWSER=/path/to/browser   use this browser for Petal's window
+  PETAL_OPEN=1                     open Petal when the install finishes
+
+No administrator rights are needed or used. Nothing outside Petal's own folders is changed.
+EOF
+}
+
+say() { printf '%s\n' "$*"; }
+note() { printf '%s%s%s\n' "${DIM:-}" "$*" "${RESET:-}"; }
+warn() { printf 'petal: %s\n' "$*" >&2; }
+die() {
+	printf '\npetal: %s\n' "$*" >&2
+	printf 'petal: nothing else on this computer was changed.\n' >&2
+	exit 1
+}
+
+# ---- downloading and checking ------------------------------------------------------------------
+
+fetch() { # fetch <https url | absolute path> <destination>
+	case "$1" in
+		https://*)
+			if command -v curl >/dev/null 2>&1; then
+				curl --proto '=https' --tlsv1.2 -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$2" "$1"
+			elif command -v wget >/dev/null 2>&1; then
+				wget -q --https-only --timeout=30 -O "$2" "$1"
+			else
+				die "neither curl nor wget is available, so Petal cannot be downloaded."
+			fi
+			;;
+		/*) cp "$1" "$2" ;;
+		*) return 2 ;; # plain http and anything else is refused
+	esac
+}
+
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print $1}'
+	elif command -v openssl >/dev/null 2>&1; then
+		openssl dgst -sha256 "$1" | awk '{print $NF}'
+	else
+		die "no SHA-256 tool (sha256sum, shasum or openssl) was found, so the download cannot be checked."
+	fi
+}
+
+try_source() { # try_source <source> <expected sha256> <destination>
+	rm -f "$3"
+	if ! fetch "$1" "$3" 2>/dev/null; then
+		rm -f "$3"
+		return 1
+	fi
+	ts_got=$(sha256_of "$3")
+	if [ "$ts_got" = "$2" ]; then return 0; fi
+	warn "a download did not match its checksum and was thrown away:"
+	warn "  $1"
+	rm -f "$3"
+	return 1
+}
+
+get_verified() { # get_verified <file name in dist/> <expected sha256> <destination>
+	[ -n "$2" ] || die "this copy of the installer carries no checksum for $1, so it will not install anything. Use the command from the README."
+	if [ -n "${PETAL_BASE_URL:-}" ]; then
+		# An explicit source (used by the tests, or for a mirror). The checksum still has to match.
+		try_source "${PETAL_BASE_URL%/}/$1" "$2" "$3" && return 0
+		die "could not get a correct copy of $1 from PETAL_BASE_URL."
+	fi
+	try_source "https://raw.githubusercontent.com/$REPO/$PETAL_REF/dist/$1" "$2" "$3" && return 0
+	try_source "https://cdn.jsdelivr.net/gh/$REPO@$PETAL_REF/dist/$1" "$2" "$3" && return 0
+	die "could not download a correct copy of $1. Check the connection (a school or office network may block GitHub) and try again, or use the web edition from the README."
+}
+
+# ---- the launcher --------------------------------------------------------------------------------
+
+# The same launcher is used on macOS (inside Petal.app) and Linux (as ~/.local/bin/petal).
+write_launcher() { # write_launcher <destination>
+	cat >"$1" <<'LAUNCHER'
+#!/bin/sh
+# Petal launcher, written by Petal's install.sh. https://github.com/adhabnr-ux/FLOWER-ALTS
+#
+# Opens Petal - one local HTML file - in its own window, using a browser that is already on
+# this computer. It starts no server, downloads nothing, and passes no option that weakens the
+# browser's security. Petal's window gets its own browser profile, so your rounds are kept
+# apart from your normal browsing (and clearing your browser history does not delete them).
+#
+#   petal              open Petal
+#   petal --which      say which browser would be used
+#   petal --selftest   run Petal's built-in checks without opening a window
+#   petal --version
+
+set -u
+
+case "$(uname -s 2>/dev/null)" in
+	Darwin) OS=mac; DATA="$HOME/Library/Application Support/PetalFlow" ;;
+	*) OS=linux; DATA="${XDG_DATA_HOME:-$HOME/.local/share}/petalflow" ;;
+esac
+FILE="$DATA/app/petal.html"
+
+fail() {
+	printf 'petal: %s\n' "$1" >&2
+	if [ "$OS" = mac ] && [ ! -t 2 ] && command -v osascript >/dev/null 2>&1; then
+		osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "Petal" buttons {"OK"} default button 1 with icon caution' -e 'end run' "$1" >/dev/null 2>&1
+	fi
+	exit 1
+}
+
+# file:// address for a path: every byte that is not plainly safe is percent-encoded.
+file_url() {
+	printf 'file://'
+	printf '%s' "$1" | od -An -v -tx1 | tr -s ' \n' '\n\n' | while read -r hex; do
+		case "$hex" in
+			'') ;;
+			2d | 2e | 2f | 5f | 7e | 3[0-9] | 4[1-9a-f] | 5[0-9a] | 6[1-9a-f] | 7[0-9a]) printf "\\$(printf '%03o' "0x$hex")" ;;
+			*) printf '%%%s' "$hex" ;;
+		esac
+	done
+}
+
+# A browser installed as a snap or flatpak cannot read hidden folders, where Petal lives.
+is_confined() {
+	case "$1" in /snap/* | */snap/* | /var/lib/flatpak/* | */flatpak/*) return 0 ;; esac
+	ic_real=$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")
+	case "$ic_real" in /snap/* | */snap/* | /var/lib/flatpak/* | */flatpak/*) return 0 ;; esac
+	# Ubuntu's /usr/bin/chromium-browser is a small script that hands over to the snap.
+	if [ "$(head -c 2 "$ic_real" 2>/dev/null)" = '#!' ] && grep -q '/snap/' "$ic_real" 2>/dev/null; then return 0; fi
+	return 1
+}
+
+BROWSER=''
+KEY=''
+find_browser() {
+	if [ -n "${PETAL_BROWSER:-}" ]; then
+		[ -x "$PETAL_BROWSER" ] || fail "PETAL_BROWSER is set to \"$PETAL_BROWSER\", which is not a program."
+		BROWSER=$PETAL_BROWSER
+		KEY=custom
+		return 0
+	fi
+	# Keep using the browser Petal used last time, so your rounds stay where they are.
+	if [ -r "$DATA/browser" ]; then
+		IFS='|' read -r fb_key fb_path <"$DATA/browser" || true
+		if [ -n "${fb_path:-}" ] && [ -x "$fb_path" ]; then
+			BROWSER=$fb_path
+			KEY=$fb_key
+			return 0
+		fi
+	fi
+	if [ "$OS" = mac ]; then
+		for fb_item in \
+			'chrome|Google Chrome.app/Contents/MacOS/Google Chrome' \
+			'edge|Microsoft Edge.app/Contents/MacOS/Microsoft Edge' \
+			'brave|Brave Browser.app/Contents/MacOS/Brave Browser' \
+			'chromium|Chromium.app/Contents/MacOS/Chromium' \
+			'vivaldi|Vivaldi.app/Contents/MacOS/Vivaldi'; do
+			for fb_base in /Applications "$HOME/Applications"; do
+				if [ -x "$fb_base/${fb_item#*|}" ]; then
+					BROWSER="$fb_base/${fb_item#*|}"
+					KEY=${fb_item%%|*}
+					return 0
+				fi
+			done
+		done
+	else
+		for fb_item in 'chrome|google-chrome-stable' 'chrome|google-chrome' 'edge|microsoft-edge-stable' 'edge|microsoft-edge' \
+			'brave|brave-browser' 'chromium|chromium' 'chromium|chromium-browser' 'vivaldi|vivaldi-stable' 'vivaldi|vivaldi'; do
+			fb_path=$(command -v "${fb_item#*|}" 2>/dev/null) || continue
+			[ -n "$fb_path" ] || continue
+			is_confined "$fb_path" && continue
+			BROWSER=$fb_path
+			KEY=${fb_item%%|*}
+			return 0
+		done
+	fi
+	return 1
+}
+
+selftest() {
+	[ -n "$BROWSER" ] || { echo "skipped (no Chrome, Edge, Brave or Chromium to run it in)"; return 2; }
+	st_tmp=$(mktemp -d "${TMPDIR:-/tmp}/petal-selftest.XXXXXXXX") || return 2
+	# A throwaway profile, and (on Linux) throwaway config and cache folders, so the check leaves
+	# nothing behind anywhere.
+	XDG_CONFIG_HOME="$st_tmp/config" XDG_CACHE_HOME="$st_tmp/cache" "$BROWSER" --headless=new --disable-gpu --disable-breakpad \
+		--no-first-run --no-default-browser-check --user-data-dir="$st_tmp/profile" \
+		--dump-dom "$URL#selftest" >"$st_tmp/dom" 2>/dev/null &
+	st_pid=$!
+	st_n=0
+	while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 45 ]; do
+		sleep 1
+		st_n=$((st_n + 1))
+	done
+	kill "$st_pid" 2>/dev/null
+	wait "$st_pid" 2>/dev/null
+	if grep -q 'data-selftest="pass"' "$st_tmp/dom" 2>/dev/null; then
+		st_rc=0
+		echo "passed"
+	elif grep -q 'data-selftest="fail"' "$st_tmp/dom" 2>/dev/null; then
+		st_rc=1
+		echo "FAILED"
+	else
+		st_rc=2
+		echo "skipped (the browser would not run without a window here)"
+	fi
+	rm -rf "$st_tmp"
+	return "$st_rc"
+}
+
+case "${1:-}" in
+	--version)
+		cat "$DATA/app/VERSION" 2>/dev/null || echo unknown
+		exit 0
+		;;
+esac
+
+[ -f "$FILE" ] || fail "Petal's file is missing ($FILE). Run the install command again to put it back; your rounds are not affected."
+URL=$(file_url "$FILE")
+find_browser || true
+
+case "${1:-}" in
+	--which)
+		if [ -n "$BROWSER" ]; then printf '%s\n' "$BROWSER"; else echo "the default browser"; fi
+		exit 0
+		;;
+	--selftest)
+		selftest
+		exit $?
+		;;
+esac
+
+if [ -n "$BROWSER" ]; then
+	PROFILE="$DATA/profiles/$KEY"
+	mkdir -p "$PROFILE" 2>/dev/null || fail "Petal's folder cannot be written to ($DATA)."
+	[ "$KEY" = custom ] || printf '%s|%s\n' "$KEY" "$BROWSER" >"$DATA/browser" 2>/dev/null || true
+	if [ -n "${PETAL_DRY_RUN:-}" ]; then
+		printf '%s\n' "$BROWSER" "--app=$URL" "--user-data-dir=$PROFILE"
+		exit 0
+	fi
+	case "$OS:$BROWSER" in
+		mac:*/Contents/MacOS/*)
+			exec open -na "${BROWSER%/Contents/MacOS/*}" --args "--app=$URL" "--user-data-dir=$PROFILE" --no-first-run --no-default-browser-check
+			;;
+		*)
+			exec "$BROWSER" "--app=$URL" "--user-data-dir=$PROFILE" --no-first-run --no-default-browser-check --class=Petal
+			;;
+	esac
+fi
+
+# No Chromium-family browser: open the file in whatever the default browser is.
+if [ "$OS" = mac ]; then
+	[ -n "${PETAL_DRY_RUN:-}" ] && { printf '%s\n' open "$FILE"; exit 0; }
+	exec open "$FILE"
+fi
+# On Linux the default browser may be a snap or flatpak, which cannot read hidden folders, so it
+# is given a copy in a plain folder.
+mkdir -p "$HOME/Petal" || fail "could not create $HOME/Petal"
+cp -f "$FILE" "$HOME/Petal/petal.html" || fail "could not write $HOME/Petal/petal.html"
+[ -n "${PETAL_DRY_RUN:-}" ] && { printf '%s\n' xdg-open "$HOME/Petal/petal.html"; exit 0; }
+command -v xdg-open >/dev/null 2>&1 || fail "no browser was found. Open $HOME/Petal/petal.html in any browser."
+exec xdg-open "$HOME/Petal/petal.html"
+LAUNCHER
+	chmod 755 "$1"
+}
+
+# ---- install ---------------------------------------------------------------------------------------
+
+# Belt and braces: Petal's names are fixed and different from Flower's, but refuse outright to
+# write anywhere that belongs to Flower. (Checked on the part after your home folder, so a
+# username that happens to contain "flower" is not a problem.)
+guard_not_flower() {
+	gf_rel=${1#"$HOME"/}
+	case "$gf_rel" in
+		Applications/Flower.app | Applications/Flower.app/* | .flower-desktop | .flower-desktop/* | \
+			"Library/Application Support/Flower" | "Library/Application Support/Flower"/* | \
+			.local/share/flower-desktop | .local/share/flower-desktop/* | .local/bin/flower | \
+			.local/share/applications/flower-desktop.desktop | .config/Flower | .config/Flower/*)
+			die "internal error: refusing to write to Flower's files ($1)."
+			;;
+	esac
+}
+
+do_install() {
+	say "${BOLD}Installing Petal $PETAL_VERSION${RESET} (for this user only; no administrator rights needed)"
+
+	# Fail early, before anything is created, if the tools to download and verify are missing.
+	command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || [ -n "${PETAL_BASE_URL:-}" ] ||
+		die "neither curl nor wget is available, so Petal cannot be downloaded."
+	command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1 ||
+		die "no SHA-256 tool (sha256sum, shasum or openssl) was found, so the download could not be checked."
+
+	guard_not_flower "$DATA"
+	mkdir -p "$DATA" || die "could not create $DATA"
+	STAGE=$(mktemp -d "$DATA/.incoming.XXXXXXXX") || die "could not create a temporary folder in $DATA"
+	# If anything below fails, leave no trace: the temporary folder goes, and Petal's folder too if
+	# this run created it and it is still empty.
+	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" "$DATA" 2>/dev/null || true' EXIT
+	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" "$DATA" 2>/dev/null || true; exit 130' INT TERM HUP
+
+	note "  downloading and checking (SHA-256)..."
+	get_verified petal.html "$SHA_HTML" "$STAGE/petal.html"
+	if [ "$OS" = mac ]; then
+		get_verified petal.icns "$SHA_ICNS" "$STAGE/petal.icns"
+	else
+		get_verified petal.png "$SHA_PNG" "$STAGE/petal.png"
+	fi
+	printf '%s\n' "$PETAL_VERSION" >"$STAGE/VERSION"
+	write_launcher "$STAGE/launcher"
+
+	# Everything is downloaded and verified; only now is anything put in place.
+	mkdir -p "$APP_DIR" "$DATA/profiles"
+	mv -f "$STAGE/petal.html" "$APP_DIR/petal.html"
+	mv -f "$STAGE/VERSION" "$APP_DIR/VERSION"
+	chmod 644 "$APP_DIR/petal.html" "$APP_DIR/VERSION"
+
+	if [ "$OS" = mac ]; then install_mac; else install_linux; fi
+	rm -rf "$STAGE"
+	trap - EXIT INT TERM HUP
+
+	note "  running Petal's built-in checks..."
+	st_out=$("$LAUNCHER" --selftest 2>/dev/null) && st_rc=0 || st_rc=$?
+	if [ "$st_rc" -eq 1 ]; then
+		warn "Petal's built-in checks FAILED in this browser. Petal is installed, but please report this:"
+		warn "  https://github.com/$REPO/issues"
+	else
+		note "  built-in checks: ${st_out:-skipped}"
+	fi
+
+	say ""
+	say "${BOLD}Petal is installed.${RESET}"
+	say "  Open it:    $OPEN_HINT"
+	say "  Browser:    $("$LAUNCHER" --which 2>/dev/null || echo 'the default browser')"
+	say "  Your rounds stay on this computer, in:  $DATA"
+	say "  Update:     run the same install command again"
+	say "  Uninstall:  curl -fsSL https://raw.githubusercontent.com/$REPO/HEAD/install.sh | sh -s -- --uninstall"
+	if [ -n "${PETAL_OPEN:-}" ]; then "$LAUNCHER" >/dev/null 2>&1 || true; fi
+}
+
+install_mac() {
+	BUNDLE="$APPS/Petal.app"
+	# Never replace an app called Petal that this installer did not make.
+	if [ -e "$BUNDLE" ] && [ ! -f "$BUNDLE/Contents/Resources/petal-installer.txt" ]; then
+		BUNDLE="$APPS/Petal Flow.app"
+		if [ -e "$BUNDLE" ] && [ ! -f "$BUNDLE/Contents/Resources/petal-installer.txt" ]; then
+			die "there are already apps named Petal and Petal Flow in $APPS that this installer did not create. Rename one of them and run this again."
+		fi
+		warn "an app named Petal already exists in $APPS, so this one is installed as \"Petal Flow\"."
+	fi
+	guard_not_flower "$BUNDLE"
+	NEW="$STAGE/Petal.app"
+	mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
+	mv -f "$STAGE/launcher" "$NEW/Contents/MacOS/petal"
+	mv -f "$STAGE/petal.icns" "$NEW/Contents/Resources/petal.icns"
+	printf '%s\n' "$MARKER_TEXT" >"$NEW/Contents/Resources/petal-installer.txt"
+	cat >"$NEW/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Petal</string>
+	<key>CFBundleDisplayName</key><string>Petal</string>
+	<key>CFBundleIdentifier</key><string>io.github.adhabnr-ux.petal</string>
+	<key>CFBundleExecutable</key><string>petal</string>
+	<key>CFBundleIconFile</key><string>petal</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleShortVersionString</key><string>$PETAL_VERSION</string>
+	<key>CFBundleVersion</key><string>$PETAL_VERSION</string>
+	<key>LSMinimumSystemVersion</key><string>10.13</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>GPL-3.0. Petal is free software.</string>
+</dict>
+</plist>
+EOF
+	mkdir -p "$APPS"
+	# Swap the finished app in. The old one (if any) is only removed once the new one is complete.
+	if [ -e "$BUNDLE" ]; then
+		rm -rf "$STAGE/old.app"
+		mv "$BUNDLE" "$STAGE/old.app"
+	fi
+	if ! mv "$NEW" "$BUNDLE"; then
+		if [ -e "$STAGE/old.app" ]; then mv "$STAGE/old.app" "$BUNDLE" || true; fi
+		die "could not put the app in $APPS."
+	fi
+	touch "$BUNDLE" 2>/dev/null || true
+	# Tell macOS about the app now, so Spotlight and Launchpad show it without waiting.
+	im_lsr=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+	if [ -x "$im_lsr" ]; then "$im_lsr" -f "$BUNDLE" >/dev/null 2>&1 || true; fi
+	LAUNCHER="$BUNDLE/Contents/MacOS/petal"
+	OPEN_HINT="Launchpad or Spotlight, \"Petal\"  (or run: open \"$BUNDLE\")"
+}
+
+install_linux() {
+	guard_not_flower "$BIN_DIR/petal"
+	guard_not_flower "$DESKTOP_DIR/petalflow.desktop"
+	mv -f "$STAGE/petal.png" "$APP_DIR/petal.png"
+	chmod 644 "$APP_DIR/petal.png"
+	mkdir -p "$BIN_DIR" "$DESKTOP_DIR"
+	LAUNCHER="$BIN_DIR/petal"
+	if [ -e "$LAUNCHER" ] && ! grep -q 'Petal launcher, written by Petal' "$LAUNCHER" 2>/dev/null; then
+		# Something else is already called "petal": leave it alone and keep ours beside the app.
+		LAUNCHER="$APP_DIR/petal"
+		warn "$BIN_DIR/petal already exists and is not Petal's, so it was left alone. Start Petal from the applications menu, or run $LAUNCHER"
+	fi
+	mv -f "$STAGE/launcher" "$LAUNCHER"
+	# In a .desktop file, Exec is double-quoted and these four characters need a backslash.
+	il_exec=$(printf '%s' "$LAUNCHER" | sed 's/[\\"`$]/\\&/g')
+	cat >"$STAGE/petalflow.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Petal
+GenericName=Debate flowing
+Comment=Flow debate rounds. Offline and private.
+Exec="$il_exec"
+Icon=$APP_DIR/petal.png
+Terminal=false
+Categories=Education;Office;
+Keywords=debate;flow;flowing;
+StartupWMClass=Petal
+X-Petal-Installer=$REPO
+EOF
+	mv -f "$STAGE/petalflow.desktop" "$DESKTOP_DIR/petalflow.desktop"
+	chmod 644 "$DESKTOP_DIR/petalflow.desktop"
+	command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+	OPEN_HINT="your applications menu, \"Petal\"  (or run: $LAUNCHER)"
+	case ":${PATH:-}:" in
+		*":$BIN_DIR:"*) ;;
+		*)
+			if [ "$LAUNCHER" = "$BIN_DIR/petal" ]; then
+				note "  ($BIN_DIR is not on your PATH, so typing \"petal\" alone will not find it; the menu entry works.)"
+			fi
+			;;
+	esac
+}
+
+# ---- uninstall / check -------------------------------------------------------------------------
+
+do_uninstall() { # do_uninstall keep|purge
+	removed=0
+	if [ "$OS" = mac ]; then
+		for du_bundle in "$APPS/Petal.app" "$APPS/Petal Flow.app"; do
+			if [ -f "$du_bundle/Contents/Resources/petal-installer.txt" ]; then
+				guard_not_flower "$du_bundle"
+				rm -rf "$du_bundle"
+				say "removed $du_bundle"
+				removed=1
+			fi
+		done
+	else
+		if [ -f "$BIN_DIR/petal" ] && grep -q 'Petal launcher, written by Petal' "$BIN_DIR/petal" 2>/dev/null; then
+			rm -f "$BIN_DIR/petal"
+			say "removed $BIN_DIR/petal"
+			removed=1
+		fi
+		if [ -f "$DESKTOP_DIR/petalflow.desktop" ] && grep -q '^X-Petal-Installer=' "$DESKTOP_DIR/petalflow.desktop" 2>/dev/null; then
+			rm -f "$DESKTOP_DIR/petalflow.desktop"
+			say "removed $DESKTOP_DIR/petalflow.desktop"
+			removed=1
+		fi
+	fi
+	guard_not_flower "$DATA"
+	if [ -d "$APP_DIR" ]; then
+		rm -rf "$APP_DIR"
+		say "removed $APP_DIR"
+		removed=1
+	fi
+	rm -f "$DATA/browser"
+	if [ "$1" = purge ]; then
+		if [ -d "$DATA" ]; then
+			rm -rf "$DATA"
+			say "removed $DATA (including your rounds)"
+			removed=1
+		fi
+		if [ "$OS" = linux ] && [ -f "$HOME/Petal/petal.html" ]; then
+			rm -f "$HOME/Petal/petal.html"
+			rmdir "$HOME/Petal" 2>/dev/null || true
+		fi
+	else
+		rmdir "$DATA/profiles" 2>/dev/null || true
+		rmdir "$DATA" 2>/dev/null || true
+		if [ -d "$DATA" ]; then
+			say ""
+			say "Your rounds were kept in: $DATA"
+			say "Installing Petal again brings them back. To delete them too, run the uninstall with --purge."
+		fi
+	fi
+	[ "$removed" -eq 1 ] || say "Petal is not installed for this user; nothing to remove."
+	say "Done. Nothing outside Petal's own folders was touched."
+}
+
+do_check() {
+	[ -f "$APP_DIR/petal.html" ] || die "Petal is not installed for this user."
+	[ -n "$SHA_HTML" ] || die "this copy of the installer carries no checksums."
+	dc_got=$(sha256_of "$APP_DIR/petal.html")
+	dc_ver=$(cat "$APP_DIR/VERSION" 2>/dev/null || echo unknown)
+	if [ "$dc_got" = "$SHA_HTML" ]; then
+		say "OK: the installed Petal ($dc_ver) is exactly release $PETAL_VERSION."
+		say "    sha256 $dc_got"
+	else
+		say "The installed Petal ($dc_ver) is not release $PETAL_VERSION."
+		say "    installed  sha256 $dc_got"
+		say "    release    sha256 $SHA_HTML"
+		say "If you did not expect that, run the install command again."
+		exit 1
+	fi
+}
+
+main "$@"
