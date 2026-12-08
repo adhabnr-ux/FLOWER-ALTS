@@ -337,7 +337,7 @@ T0=$(date +%s)
 OUT=$(HOME="$H" PETAL_BROWSER="$LINGER" "$L" --selftest 2>&1)
 same "--selftest takes the result of a browser that prints it and then never ends" "$?" 0
 same "as a pass, and says nothing else" "$OUT" "passed"
-check "without waiting out the 45 seconds" test "$(($(date +%s) - T0))" -lt 35
+check "within seconds, not the 45 the check allows" test "$(($(date +%s) - T0))" -lt 20
 check "and that browser was stopped too" gone "$WORK/lingering-browser.pid"
 # The same under each shell that may be this computer's "sh" (a Mac's is bash, which remarks on
 # programs it had to stop unless told not to).

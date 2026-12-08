@@ -78,7 +78,8 @@ jobs:
   installer-unix:
     name: Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # (the Intel Mac takes about 15 minutes; the tests themselves stop an install that is stuck)
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
