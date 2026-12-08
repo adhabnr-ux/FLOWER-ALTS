@@ -262,7 +262,7 @@ else
 			*)
 				if [ $((0x$MARK & 0x40)) -eq 0 ]; then
 					printf "        this machine's browser has never been opened (mark %s)\n" "$MARK"
-					contains "the installer said that macOS would ask about that, once" "$INSTALL_OUT" "has not been opened on this Mac yet"
+					contains "the installer said that macOS may ask about that, once" "$INSTALL_OUT" "has not been opened on this Mac yet"
 					xattr -dr com.apple.quarantine "$BROWSER_APP" 2>/dev/null || sudo -n xattr -dr com.apple.quarantine "$BROWSER_APP" 2>/dev/null
 					check_not "the question is answered for this machine's browser" xattr -p com.apple.quarantine "$BROWSER_APP"
 				else

@@ -330,7 +330,7 @@ if [ "$OS" = mac ]; then
 	MARK=$(xattr -p com.apple.quarantine "$NEWB" 2>&1)
 	printf 'chrome|%s\n' "$NEWB/Contents/MacOS/New Browser" >"$(data_of "$H")/browser"
 	OUT=$(run_installer "$H" sh 2>&1)
-	contains "the installer says that macOS will ask about it, once" "$OUT" "New Browser has not been opened on this Mac yet"
+	contains "the installer says that macOS may ask about it, once" "$OUT" "New Browser has not been opened on this Mac yet"
 	contains "and what to answer" "$OUT" "Choose Open"
 	HOME="$H" PETAL_DRY_RUN=1 "$(launcher_of "$H")" >/dev/null 2>&1
 	same "Petal itself never changes the browser's mark" "$(xattr -p com.apple.quarantine "$NEWB" 2>&1)" "$MARK"

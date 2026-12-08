@@ -545,7 +545,7 @@ mac_first_open_hint() { # mac_first_open_hint <browser program>
 	if [ $((0x$mh_flags & 0x40)) -eq 0 ]; then
 		mh_name=${mh_app##*/}
 		say ""
-		say "  Note: ${mh_name%.app} has not been opened on this Mac yet. The first time, macOS will"
+		say "  Note: ${mh_name%.app} has not been opened on this Mac yet. The first time, macOS may"
 		say "  ask whether you are sure you want to open it. Choose Open and Petal's window appears."
 	fi
 }
