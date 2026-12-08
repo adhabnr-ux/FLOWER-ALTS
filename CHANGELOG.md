@@ -25,6 +25,9 @@ More fixes from real machines: Apple Silicon Macs, and Firefox.
   fails its checksum is still refused at once.) If it never gets through, the message now
   includes what the last attempt reported. On Mac and Linux, a failed install on a brand-new
   account also takes away the empty folders it had made on the way.
+- **The check after an install** (Mac and Linux) can no longer hold an install up. A browser that
+  has not finished it within 45 seconds is asked to stop and, if it does not, stopped outright,
+  and the installer says that the check was skipped for that reason.
 - **Mac installer.** If the browser Petal will use has never been opened on that Mac, the
   installer says that macOS may ask once whether to open it. (That question, on a test Mac
   whose Chrome nobody had ever opened, is what made Petal look as if it would not start.)

@@ -343,14 +343,35 @@ selftest() {
 		sleep 1
 		st_n=$((st_n + 1))
 	done
-	kill "$st_pid" 2>/dev/null
-	wait "$st_pid" 2>/dev/null
+	st_late=''
+	if kill -0 "$st_pid" 2>/dev/null; then
+		# Still going after 45 seconds: stop it. A browser that is stuck may not act on being
+		# asked, so after a few more seconds it is stopped outright. This check must never be
+		# what keeps an install from finishing.
+		st_late=1
+		kill "$st_pid" 2>/dev/null
+		st_n=0
+		while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 5 ]; do
+			sleep 1
+			st_n=$((st_n + 1))
+		done
+		kill -9 "$st_pid" 2>/dev/null
+		st_n=0
+		while kill -0 "$st_pid" 2>/dev/null && [ "$st_n" -lt 3 ]; do
+			sleep 1
+			st_n=$((st_n + 1))
+		done
+	fi
+	kill -0 "$st_pid" 2>/dev/null || wait "$st_pid" 2>/dev/null
 	if grep -q 'data-selftest="pass"' "$st_tmp/dom" 2>/dev/null; then
 		st_rc=0
 		echo "passed"
 	elif grep -q 'data-selftest="fail"' "$st_tmp/dom" 2>/dev/null; then
 		st_rc=1
 		echo "FAILED"
+	elif [ -n "$st_late" ]; then
+		st_rc=2
+		echo "skipped (the browser did not finish within 45 seconds)"
 	else
 		st_rc=2
 		echo "skipped (the browser would not run without a window here)"

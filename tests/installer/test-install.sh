@@ -31,7 +31,24 @@ check() { if "${@:2}" >/dev/null 2>&1; then ok "$1"; else bad "$1" "command fail
 check_not() { if "${@:2}" >/dev/null 2>&1; then bad "$1" "command unexpectedly succeeded: ${*:2}"; else ok "$1"; fi; }
 same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected: $3 | got: $2"; fi; }
 contains() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "\"$3\" not found in: $2" ;; esac; }
-section() { printf '\n%s\n' "$1"; }
+# An install takes seconds. If one is still going after a few minutes, something in it is stuck.
+# A watchdog (see run_installer) then notes what was running and stops it, no further installs
+# are started, and the run ends at the next heading with that note, rather than sitting there
+# until the machine's time is up.
+STUCK="$WORK/stuck.txt"
+STUCK_AFTER=${STUCK_AFTER:-150}
+give_up_if_stuck() {
+	[ -f "$STUCK" ] || return 0
+	printf '\n'
+	sed 's/^/        /' "$STUCK"
+	bad "every install finishes in good time" "one was still going after $STUCK_AFTER seconds; what it was doing is above"
+	printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+	exit 1
+}
+section() {
+	give_up_if_stuck
+	printf '\n%s\n' "$1"
+}
 
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
@@ -78,12 +95,63 @@ new_home() { # new_home <name>  -> prints the path
 	printf '%s' "$h"
 }
 
+descendants() { # descendants <pid>: every process below it, a parent before its children
+	local kid
+	for kid in $(pgrep -P "$1" 2>/dev/null); do
+		printf '%s\n' "$kid"
+		descendants "$kid"
+	done
+}
+stuck_report() { # stuck_report <the installer's pid> <what it was asked>
+	local all p look=''
+	all=$(descendants "$1")
+	{
+		printf 'An install was still running after %s seconds and was stopped.\n' "$STUCK_AFTER"
+		printf 'It was asked: %s\n' "$2"
+		printf 'Running under it at that moment (pid, parent, state, running for, command):\n'
+		for p in "$1" $all; do
+			ps -o pid=,ppid=,stat=,etime=,command= -p "$p" 2>/dev/null | cut -c 1-300
+			# a browser's own process (not one of its helpers) is the one worth a closer look
+			case "$(ps -o command= -p "$p" 2>/dev/null)" in
+				*--type=*) ;;
+				*--headless*) [ -n "$look" ] || look=$p ;;
+			esac
+		done
+		[ -n "$look" ] || look=$(printf '%s\n' $all | tail -n 1)
+		if [ "$OS" = mac ] && [ -n "$look" ] && command -v sample >/dev/null 2>&1; then
+			printf 'What process %s was doing:\n' "$look"
+			sample "$look" 1 2>&1 | sed -n '1,70p' | cut -c 1-200
+		fi
+	} >"$STUCK" 2>&1
+	# shellcheck disable=SC2086
+	kill -9 $all "$1" 2>/dev/null
+}
+
 # run_installer <home> <shell> [args...]
 run_installer() {
-	local h=$1 shell=$2
+	local h=$1 shell=$2 pid dog rc
 	shift 2
+	[ ! -f "$STUCK" ] || return 97
 	env -i PATH="$PATH" HOME="$h" TMPDIR="${TMPDIR:-/tmp}" PETAL_ALLOW_ROOT=1 PETAL_BASE_URL="${SOURCE:-$ROOT/dist}" \
-		${EXTRA_ENV:-} "$shell" "$INSTALLER" "$@"
+		${EXTRA_ENV:-} "$shell" "$INSTALLER" "$@" &
+	pid=$!
+	(
+		n=0
+		while kill -0 "$pid" 2>/dev/null; do
+			sleep 1
+			n=$((n + 1))
+			if [ "$n" -ge "$STUCK_AFTER" ]; then
+				stuck_report "$pid" "$shell install.sh $*"
+				break
+			fi
+		done
+	) >/dev/null 2>&1 &
+	dog=$!
+	wait "$pid"
+	rc=$?
+	kill "$dog" 2>/dev/null
+	wait "$dog" 2>/dev/null
+	return "$rc"
 }
 
 if [ "$OS" = mac ]; then
@@ -109,6 +177,64 @@ check_not "passes no security-weakening browser options" grep -nE -- '--(no-sand
 check_not "downloads over https only" grep -nE "http://[^1l]" <(grep -v 'www.apple.com/DTDs' "$INSTALLER")
 check "pins its downloads to checksums" grep -qE '^SHA_HTML="[0-9a-f]{64}"$' "$INSTALLER"
 same "the pinned checksum is the built file's" "$(sed -n 's/^SHA_HTML="\(.*\)"$/\1/p' "$INSTALLER")" "$WANT_HTML"
+
+# ---------------------------------------------------------------------------------------------
+if [ "$OS" = mac ]; then
+	section "This Mac's browser, run without a window the way Petal's built-in checks run it"
+	# Every install below ends with that run, from a home folder that holds nothing but a pretend
+	# Flower. This shows first, on its own, whether this machine's browser manages that, and how long
+	# it takes; if it does not finish, what it was doing is printed.
+	PROBE_B=''
+	for b in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
+		if [ -x "$b" ]; then
+			PROBE_B=$b
+			break
+		fi
+	done
+	probe_browser() { # probe_browser <name> <home folder, or '' for the real surroundings>
+		local dir="$WORK/probe-$1" pid n=0 took
+		mkdir -p "$dir/home"
+		if [ -n "$2" ]; then
+			env -i PATH="$PATH" HOME="$2" TMPDIR="${TMPDIR:-/tmp}" "$PROBE_B" --headless=new --disable-gpu --disable-breakpad --no-first-run \
+				--no-default-browser-check --user-data-dir="$dir/profile" --dump-dom "file://$ROOT/dist/petal.html#selftest" >"$dir/dom" 2>"$dir/err" &
+		else
+			"$PROBE_B" --headless=new --disable-gpu --disable-breakpad --no-first-run \
+				--no-default-browser-check --user-data-dir="$dir/profile" --dump-dom "file://$ROOT/dist/petal.html#selftest" >"$dir/dom" 2>"$dir/err" &
+		fi
+		pid=$!
+		while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
+			sleep 1
+			n=$((n + 1))
+		done
+		took=$n
+		if kill -0 "$pid" 2>/dev/null; then
+			printf '        still running after %s seconds; what it is doing:\n' "$n"
+			sample "$pid" 1 2>&1 | sed -n '1,70p' | cut -c 1-200 | sed 's/^/        | /'
+			printf '        what it wrote before that:\n'
+			tail -n 15 "$dir/err" 2>/dev/null | cut -c 1-300 | sed 's/^/        | /'
+			# shellcheck disable=SC2046
+			kill -9 $(descendants "$pid") "$pid" 2>/dev/null
+			took=never
+		fi
+		wait "$pid" 2>/dev/null
+		if grep -q 'data-selftest="pass"' "$dir/dom" 2>/dev/null; then
+			printf '        %s: the checks passed (it took about %s seconds)\n' "$1" "$took"
+			return 0
+		fi
+		printf '        %s: no result (finished: %s)\n' "$1" "$took"
+		return 1
+	}
+	if [ -n "$PROBE_B" ]; then
+		printf '        %s\n' "$PROBE_B"
+		probe_browser "as-usual" '' && PROBE_USUAL=yes || PROBE_USUAL=no
+		probe_browser "from-an-empty-home-folder" "$WORK/probe-from-an-empty-home-folder/home" && PROBE_EMPTY=yes || PROBE_EMPTY=no
+		same "the browser runs Petal's checks without a window" "$PROBE_USUAL" yes
+		same "and from a home folder with nothing in it" "$PROBE_EMPTY" yes
+	else
+		printf '  skip  no Chrome, Edge, Brave or Chromium in /Applications\n'
+	fi
+fi
 
 # ---------------------------------------------------------------------------------------------
 for shell in sh bash dash zsh; do
@@ -233,6 +359,25 @@ HOME="$H" PETAL_BROWSER="$BADB" "$L" --selftest >/dev/null 2>&1
 same "--selftest reports a failure with exit status 1" "$?" 1
 HOME="$H" PETAL_BROWSER="$MUTE" "$L" --selftest >/dev/null 2>&1
 same "--selftest is 'skipped' when the browser cannot run headless" "$?" 2
+# A browser that hangs, and will not stop when asked, must not hang the check (or an install).
+# (A stand-in for sleep makes the check's 45 seconds pass in two.)
+HUNG="$WORK/browser-hung"
+printf '#!/bin/sh\necho $$ >"%s"\ntrap "" TERM\nexec "%s" 600\n' "$WORK/hung-browser.pid" "$(command -v sleep)" >"$HUNG"
+QUICK="$WORK/quick"
+mkdir -p "$QUICK"
+printf '#!/bin/sh\nexec "%s" 0.05\n' "$(command -v sleep)" >"$QUICK/sleep"
+chmod +x "$HUNG" "$QUICK/sleep"
+OUT=$(HOME="$H" PATH="$QUICK:$PATH" PETAL_BROWSER="$HUNG" "$L" --selftest 2>&1)
+same "--selftest gives up on a browser that hangs" "$?" 2
+contains "and says that it did not finish" "$OUT" "did not finish within 45 seconds"
+HUNG_PID=$(cat "$WORK/hung-browser.pid" 2>/dev/null)
+n=0
+while kill -0 "${HUNG_PID:-0}" 2>/dev/null && [ "$n" -lt 20 ]; do
+	sleep 0.2
+	n=$((n + 1))
+done
+check "that browser had started" test -n "$HUNG_PID"
+check_not "and was stopped, although it would not stop when asked" kill -0 "${HUNG_PID:-0}"
 same "--which names the browser" "$(HOME="$H" PETAL_BROWSER="$GOOD" "$L" --which 2>&1)" "$GOOD"
 # the browser that runs the checks must not be able to leave files in the real home folder
 ENVB="$WORK/browser-env"
@@ -578,5 +723,6 @@ env -i PATH="$PATH" HOME="$H" PETAL_ALLOW_ROOT=1 sh -c "cat '$INSTALLER' | sh -s
 same "\"| sh -s -- --uninstall\" uninstalls" "$?" 0
 check_not "and the app is gone" test -e "$(data_of "$H")/app"
 
+give_up_if_stuck
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
