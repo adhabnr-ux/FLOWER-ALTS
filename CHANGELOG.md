@@ -20,6 +20,11 @@ More fixes from real machines: Apple Silicon Macs, and Firefox.
   leaves a title that is half typed alone.
 - The launcher notes its latest start (time, browser) in one line in Petal's folder, to help
   when something needs looking into. It is overwritten each time and never sent anywhere.
+- **Installers.** A download that does not get through is tried again, twice, after a short
+  wait, instead of the install stopping at the first network hiccup. (A file that arrives but
+  fails its checksum is still refused at once.) If it never gets through, the message now
+  includes what the last attempt reported. On Mac and Linux, a failed install on a brand-new
+  account also takes away the empty folders it had made on the way.
 - **Mac installer.** If the browser Petal will use has never been opened on that Mac, the
   installer says that macOS may ask once whether to open it. (That question, on a test Mac
   whose Chrome nobody had ever opened, is what made Petal look as if it would not start.)

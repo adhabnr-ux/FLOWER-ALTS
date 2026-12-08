@@ -380,6 +380,14 @@ if curl -fsSL -o "$TMPD/install.sh" "$RAW/$REF/install.sh" && sudo -n true 2>/de
 		sleep 2
 	fi
 	check_not "GitHub's file server is unreachable for this test" curl -fsSL --max-time 20 -o /dev/null "$RAW/$REF/install.sh"
+	# Name lookups were just reset, and for a few seconds afterwards any name can fail. Wait until
+	# the mirror's can be looked up again, so that what follows tests the installer and not the reset.
+	n=0
+	until curl -fsSL --max-time 20 -o /dev/null "https://cdn.jsdelivr.net/gh/adhabnr-ux/FLOWER-ALTS@$MIRROR_REF/dist/petal.png" 2>/dev/null; do
+		n=$((n + 1))
+		[ "$n" -ge 10 ] && break
+		sleep 3
+	done
 	OUT=$(sh "$TMPD/install.sh" 2>&1)
 	RC=$?
 	unblock_github

@@ -121,9 +121,9 @@ fetch() { # fetch <https url | absolute path> <destination>
 	case "$1" in
 		https://*)
 			if command -v curl >/dev/null 2>&1; then
-				curl --proto '=https' --tlsv1.2 -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$2" "$1"
+				curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 180 -o "$2" "$1"
 			elif command -v wget >/dev/null 2>&1; then
-				wget -q --https-only --timeout=30 -O "$2" "$1"
+				wget -q --https-only --timeout=30 --tries=1 -O "$2" "$1"
 			else
 				die "neither curl nor wget is available, so Petal cannot be downloaded."
 			fi
@@ -145,29 +145,60 @@ sha256_of() {
 	fi
 }
 
+# What the last download that could not be made had to say, for the message if none works.
+FETCH_SAID=''
+# Set when a download could not be made at all (as opposed to arriving and being wrong).
+FETCH_AGAIN=''
+FETCH_ROUND=1
+
 try_source() { # try_source <source> <expected sha256> <destination>
 	rm -f "$3"
-	if ! fetch "$1" "$3" 2>/dev/null; then
-		rm -f "$3"
+	if ! fetch "$1" "$3" 2>"$3.said"; then
+		case "$1" in
+			https://*)
+				FETCH_AGAIN=1
+				FETCH_SAID=$(tail -n 1 "$3.said" 2>/dev/null | cut -c 1-200)
+				;;
+		esac
+		rm -f "$3" "$3.said"
 		return 1
 	fi
+	rm -f "$3.said"
 	ts_got=$(sha256_of "$3")
 	if [ "$ts_got" = "$2" ]; then return 0; fi
-	warn "a download did not match its checksum and was thrown away:"
-	warn "  $1"
+	if [ "$FETCH_ROUND" -eq 1 ]; then
+		warn "a download did not match its checksum and was thrown away:"
+		warn "  $1"
+	fi
 	rm -f "$3"
 	return 1
 }
 
 get_verified() { # get_verified <file name in dist/> <expected sha256> <destination>
 	[ -n "$2" ] || die "this copy of the installer carries no checksum for $1, so it will not install anything. Use the command from the README."
+	FETCH_ROUND=1
+	FETCH_SAID=''
+	while :; do
+		FETCH_AGAIN=''
+		if [ -n "${PETAL_BASE_URL:-}" ]; then
+			# An explicit source (used by the tests, or for a mirror). The checksum still has to match.
+			try_source "${PETAL_BASE_URL%/}/$1" "$2" "$3" && return 0
+		else
+			try_source "https://raw.githubusercontent.com/$REPO/$PETAL_REF/dist/$1" "$2" "$3" && return 0
+			try_source "https://cdn.jsdelivr.net/gh/$REPO@$PETAL_REF/dist/$1" "$2" "$3" && return 0
+		fi
+		# A download that could not be made at all is often a passing fault (a busy network, a
+		# name that could not be looked up just then), so it is tried again, twice, after a short
+		# wait. A file that arrived but was not the right one is not asked for again.
+		[ -n "$FETCH_AGAIN" ] && [ "$FETCH_ROUND" -lt 3 ] || break
+		[ "$FETCH_ROUND" -gt 1 ] || say "  the download did not get through; trying again..."
+		sleep $((FETCH_ROUND * 2))
+		FETCH_ROUND=$((FETCH_ROUND + 1))
+	done
+	[ -z "$FETCH_SAID" ] || warn "the last attempt reported: $FETCH_SAID"
 	if [ -n "${PETAL_BASE_URL:-}" ]; then
-		# An explicit source (used by the tests, or for a mirror). The checksum still has to match.
-		try_source "${PETAL_BASE_URL%/}/$1" "$2" "$3" && return 0
 		die "could not get a correct copy of $1 from PETAL_BASE_URL."
 	fi
-	try_source "https://raw.githubusercontent.com/$REPO/$PETAL_REF/dist/$1" "$2" "$3" && return 0
-	try_source "https://cdn.jsdelivr.net/gh/$REPO@$PETAL_REF/dist/$1" "$2" "$3" && return 0
 	die "could not download a correct copy of $1. Check the connection (a school or office network may block GitHub) and try again, or use the web edition from the README."
 }
 
@@ -403,6 +434,23 @@ guard_not_flower() {
 	esac
 }
 
+# The nearest folder at or above a path that already exists.
+existing_above() { # existing_above <path>
+	ea=$1
+	while [ -n "$ea" ] && [ "$ea" != / ] && [ ! -d "$ea" ]; do ea=$(dirname "$ea"); done
+	printf '%s' "$ea"
+}
+# Take away a folder this run made, and the folders above it up to (not including) the one that
+# was already there. Each goes only if it is empty; the first that is not ends it.
+unmake_dirs() { # unmake_dirs <path> <the folder that was already there>
+	ud=$1
+	while [ -n "$ud" ] && [ "$ud" != / ] && [ "$ud" != "$2" ]; do
+		rmdir "$ud" 2>/dev/null || return 0
+		ud=$(dirname "$ud")
+	done
+	return 0
+}
+
 do_install() {
 	say "${BOLD}Installing Petal $PETAL_VERSION${RESET} (for this user only; no administrator rights needed)"
 
@@ -413,12 +461,13 @@ do_install() {
 		die "no SHA-256 tool (sha256sum, shasum or openssl) was found, so the download could not be checked."
 
 	guard_not_flower "$DATA"
+	WAS_THERE=$(existing_above "$DATA")
 	mkdir -p "$DATA" || die "could not create $DATA"
 	STAGE=$(mktemp -d "$DATA/.incoming.XXXXXXXX") || die "could not create a temporary folder in $DATA"
-	# If anything below fails, leave no trace: the temporary folder goes, and Petal's folder too if
-	# this run created it and it is still empty.
-	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" "$DATA" 2>/dev/null || true' EXIT
-	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" "$DATA" 2>/dev/null || true; exit 130' INT TERM HUP
+	# If anything below fails, leave no trace: the temporary folder goes, and so do Petal's folder
+	# and any folders above it that this run had to create (each only if it is still empty).
+	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" 2>/dev/null || true; unmake_dirs "$DATA" "$WAS_THERE"' EXIT
+	trap 'rm -rf "$STAGE"; rmdir "$DATA/profiles" 2>/dev/null || true; unmake_dirs "$DATA" "$WAS_THERE"; exit 130' INT TERM HUP
 
 	note "  downloading and checking (SHA-256)..."
 	get_verified petal.html "$SHA_HTML" "$STAGE/petal.html"

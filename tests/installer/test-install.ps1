@@ -381,6 +381,71 @@ try {
 	Has 'the action applies to one run only' $r.Out 'ACTION-CLEARED'
 
 	# -----------------------------------------------------------------------------------------
+	Section 'A download that does not get through at first'
+	# A pretend Invoke-WebRequest that fails the way a network does (the first few times it is
+	# asked) and then hands over the real files, and a pretend Start-Sleep that notes the
+	# installer's waits instead of sitting through them. Nothing here touches the network.
+	$sb = New-Sandbox 'net'
+	$before = Get-FlowerPrint $sb
+	$netDir = Join-Path $Work 'net-notes'
+	New-Item -ItemType Directory -Path $netDir -Force | Out-Null
+	$asked = Join-Path $netDir 'asked.txt'
+	$waits = Join-Path $netDir 'waits.txt'
+	$pretend = 'function global:Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec) ' +
+		'$u = [string]$Uri; Add-Content -LiteralPath $env:PETAL_TEST_ASKED -Value $u; ' +
+		'if (@(Get-Content -LiteralPath $env:PETAL_TEST_ASKED).Count -le [int]$env:PETAL_TEST_FAILS) { throw ''The remote name could not be resolved'' }; ' +
+		'Copy-Item -LiteralPath (Join-Path $env:PETAL_TEST_SERVES $u.Substring($u.LastIndexOf([char]47) + 1)) -Destination $OutFile }; ' +
+		'function global:Start-Sleep { param($Seconds, $Milliseconds) if ($Seconds) { Add-Content -LiteralPath $env:PETAL_TEST_WAITS -Value ([string]$Seconds) } }; '
+	function Invoke-Flaky($Sandbox, $Fails, $Source, $Serves) {
+		foreach ($file in @($asked, $waits)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
+		return Invoke-Petal $Sandbox @{ PETAL_TEST_ASKED = $asked; PETAL_TEST_WAITS = $waits; PETAL_TEST_FAILS = "$Fails"; PETAL_TEST_SERVES = $Serves } -Before $pretend -Source $Source
+	}
+	function Read-Noted($Path) {
+		if (Test-Path -LiteralPath $Path) { return @(Get-Content -LiteralPath $Path) }
+		return @()
+	}
+	$one = 'https://downloads.example/petal'
+
+	$r = Invoke-Flaky $sb 1 $one $Dist
+	Same 'an install whose first download fails still succeeds' $r.Code 0
+	Has 'it says that it is trying again' $r.Out 'trying again'
+	Same 'after waiting a moment first' ((Read-Noted $waits) -join ' ') '2'
+	Same 'and what it installed is the verified release' (Sha $sb.Html) $WantHtml
+	$r = Invoke-Petal $sb @{ PETAL_ACTION = 'purge' }
+	$r = Invoke-Flaky $sb 2 $one $Dist
+	Same 'two failures in a row are waited out too' $r.Code 0
+	Same 'with a longer wait the second time' ((Read-Noted $waits) -join ' ') '2 4'
+	Same 'and the verified release is installed' (Sha $sb.Html) $WantHtml
+	$r = Invoke-Petal $sb @{ PETAL_ACTION = 'purge' }
+	$r = Invoke-Flaky $sb 99 $one $Dist
+	Same 'a download that never gets through is an error' $r.Code 1
+	Same 'after three tries' (@(Read-Noted $asked).Count) 3
+	Same 'and two waits' ((Read-Noted $waits) -join ' ') '2 4'
+	Has 'the error says what the last try reported' $r.Out 'The last attempt reported: The remote name could not be resolved'
+	Check 'and nothing was installed' (-not (Test-Path -LiteralPath $sb.Data))
+	Check 'no shortcut was made' (-not (Test-Path -LiteralPath $sb.Lnk))
+
+	# The installer's own two sources, as when GitHub's file server cannot be reached and the
+	# mirror fails once: three failures are GitHub, the mirror, GitHub again; then the mirror answers.
+	$r = Invoke-Flaky $sb 3 '' $Dist
+	Same 'with its own two sources, an install gets past GitHub being unreachable and the mirror failing once' $r.Code 0
+	$askedHosts = @(Read-Noted $asked | ForEach-Object { ([string]$_) -replace '^https://([^/]+)/.*$', '$1' })
+	Same 'it asked GitHub, then the mirror, and again in that order' (@($askedHosts | Select-Object -First 4) -join ' ') 'raw.githubusercontent.com cdn.jsdelivr.net raw.githubusercontent.com cdn.jsdelivr.net'
+	Same 'having waited once' ((Read-Noted $waits) -join ' ') '2'
+	Same 'and what it installed is the verified release' (Sha $sb.Html) $WantHtml
+	Check 'and asked for nothing except over https' (@(Read-Noted $asked | Where-Object { "$_" -notlike 'https://*' }).Count -eq 0)
+	$r = Invoke-Petal $sb @{ PETAL_ACTION = 'purge' }
+
+	# A file that arrives but is wrong is not asked for again.
+	$r = Invoke-Flaky $sb 0 $one $evil
+	Same 'a wrong file from the network is refused' $r.Code 1
+	Same 'and is not asked for a second time' (@(Read-Noted $asked).Count) 1
+	Same 'nor waited for' ((Read-Noted $waits) -join ' ') ''
+	Has 'the reason is given' $r.Out 'did not match its checksum'
+	Check 'and nothing was installed' (-not (Test-Path -LiteralPath $sb.Data))
+	Same 'and Flower is untouched' (Get-FlowerPrint $sb) $before
+
+	# -----------------------------------------------------------------------------------------
 	Section 'A session where Get-FileHash does not work (such as Windows PowerShell started from PowerShell 7)'
 	$sb = New-Sandbox 'nohash'
 	$before = Get-FlowerPrint $sb

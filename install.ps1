@@ -121,31 +121,52 @@
 				"https://cdn.jsdelivr.net/gh/${Repo}@${PetalRef}/dist/${Name}"
 			)
 		}
-		foreach ($source in $sources) {
-			if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force }
-			try {
-				if ($source -like 'https://*') {
-					Invoke-WebRequest -Uri $source -OutFile $Dest -UseBasicParsing -TimeoutSec 180
-				} elseif ($explicit -and (Test-Path -LiteralPath $source -PathType Leaf)) {
-					Copy-Item -LiteralPath $source -Destination $Dest
-				} else {
-					continue # plain http and anything else is refused
+		# A download that could not be made at all is often a passing fault (a busy network, a name
+		# that could not be looked up just then), so it is tried again, twice, after a short wait.
+		# A file that arrived but was not the right one is not asked for again.
+		$said = ''
+		for ($round = 1; $round -le 3; $round++) {
+			$again = $false
+			foreach ($source in $sources) {
+				if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force }
+				try {
+					if ($source -like 'https://*') {
+						try {
+							Invoke-WebRequest -Uri $source -OutFile $Dest -UseBasicParsing -TimeoutSec 180
+						} catch {
+							$again = $true
+							$said = "$($_.Exception.Message)"
+							continue
+						}
+					} elseif ($explicit -and (Test-Path -LiteralPath $source -PathType Leaf)) {
+						Copy-Item -LiteralPath $source -Destination $Dest
+					} else {
+						continue # plain http and anything else is refused
+					}
+				} catch {
+					continue
 				}
-			} catch {
-				continue
-			}
-			if (Test-Path -LiteralPath $Dest) {
-				$got = Get-Sha256 $Dest
-				if ($got -eq $Sha) { return }
-				Remove-Item -LiteralPath $Dest -Force
-				if (-not $got) {
-					# Never install what could not be checked.
-					throw "Petal was not installed: this computer would not compute a SHA-256 checksum, so the download could not be verified. Nothing on this computer was changed. The web edition in the README needs no install."
+				if (Test-Path -LiteralPath $Dest) {
+					$got = Get-Sha256 $Dest
+					if ($got -eq $Sha) { return }
+					Remove-Item -LiteralPath $Dest -Force
+					if (-not $got) {
+						# Never install what could not be checked.
+						throw "Petal was not installed: this computer would not compute a SHA-256 checksum, so the download could not be verified. Nothing on this computer was changed. The web edition in the README needs no install."
+					}
 				}
+				if ($round -eq 1) { Write-Warning "A download did not match its checksum and was thrown away: $source" }
 			}
-			Write-Warning "A download did not match its checksum and was thrown away: $source"
+			if (-not $again -or $round -ge 3) { break }
+			if ($round -eq 1) { Say '  the download did not get through; trying again...' }
+			Start-Sleep -Seconds (2 * $round)
 		}
-		throw "Petal was not installed: could not download a correct copy of $Name. Check the connection (a school or office network may block GitHub) and try again, or use the web edition from the README. Nothing on this computer was changed."
+		$why = ''
+		if ($said) {
+			if ($said.Length -gt 200) { $said = $said.Substring(0, 200) }
+			$why = " (The last attempt reported: $said)"
+		}
+		throw "Petal was not installed: could not download a correct copy of $Name. Check the connection (a school or office network may block GitHub) and try again, or use the web edition from the README. Nothing on this computer was changed.$why"
 	}
 
 	# The browser that will show Petal's window. The one used last time is kept, so your rounds

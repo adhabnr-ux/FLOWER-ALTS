@@ -400,6 +400,17 @@ same "a missing source is an error" "$?" 1
 SOURCE="http://example.com/petal" run_installer "$H" sh >/dev/null 2>&1
 same "plain http is refused" "$?" 1
 same "after all those failures the home folder is still exactly as it was" "$(fingerprint "$H")" "$BEFORE_ALL"
+# On a brand-new account not even the folders above Petal's own exist yet. A failed install
+# takes the ones it made away again.
+P="$WORK/home-brand-new"
+mkdir -p "$P"
+SOURCE="$WORK/half" run_installer "$P" sh >/dev/null 2>&1
+same "a failed install on a brand-new account is refused" "$?" 1
+same "and leaves that home folder empty" "$(ls -A "$P" | wc -l | tr -d ' ')" 0
+mkdir -p "$(dirname "$(data_of "$P")")/Someone Else"
+SOURCE="$WORK/half" run_installer "$P" sh >/dev/null 2>&1
+check "a folder beside Petal's that was already there is never taken away" test -d "$(dirname "$(data_of "$P")")/Someone Else"
+check_not "though Petal's own is" test -e "$(data_of "$P")"
 
 # a failed update leaves the working install alone
 run_installer "$H" sh >/dev/null 2>&1
@@ -409,6 +420,96 @@ SOURCE="$WORK/evil" run_installer "$H" sh >/dev/null 2>&1
 same "a failed update is refused" "$?" 1
 same "and the installed copy is unchanged" "$(fingerprint "$D/app")" "$GOOD_PRINT"
 run_installer "$H" sh --purge >/dev/null 2>&1
+
+# ---------------------------------------------------------------------------------------------
+section "A download that does not get through at first"
+# A pretend curl that fails the way a network does (the first few times it is asked) and then
+# hands over the real files, and a pretend sleep that notes the installer's waits instead of
+# sitting through them. Nothing here touches the network.
+NET="$WORK/net"
+mkdir -p "$NET"
+REAL_SLEEP=$(command -v sleep)
+cat >"$NET/curl" <<EOF
+#!/bin/sh
+out=''
+url=''
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+		-o)
+			out=\$2
+			shift
+			;;
+		https://*) url=\$1 ;;
+	esac
+	shift
+done
+printf '%s\n' "\$url" >>"$NET/asked"
+if [ \$((\$(wc -l <"$NET/asked"))) -le \$((\$(cat "$NET/fails"))) ]; then
+	echo 'curl: (6) Could not resolve host: downloads.example' >&2
+	exit 6
+fi
+cp "\$(cat "$NET/serves")/\${url##*/}" "\$out"
+EOF
+printf '%s\n' "$ROOT/dist" >"$NET/serves"
+cat >"$NET/sleep" <<EOF
+#!/bin/sh
+case "\$1" in
+	2 | 4) printf '%s\n' "\$1" >>"$NET/waits" ;;
+	*) exec "$REAL_SLEEP" "\$@" ;;
+esac
+EOF
+chmod +x "$NET/curl" "$NET/sleep"
+flaky() { # flaky <how many downloads fail first> <home>   (one source, as with PETAL_BASE_URL)
+	printf '%s\n' "$1" >"$NET/fails"
+	rm -f "$NET/asked" "$NET/waits"
+	PATH="$NET:$PATH" SOURCE="https://downloads.example/petal" run_installer "$2" sh 2>&1
+}
+waited() { if [ -f "$NET/waits" ]; then tr '\n' ' ' <"$NET/waits"; fi; }
+asked_hosts() { sed -e 's|^https://||' -e 's|/.*||' "$NET/asked" 2>/dev/null | tr '\n' ' '; }
+
+H=$(new_home "home-net")
+BEFORE_ALL=$(fingerprint "$H")
+OUT=$(flaky 1 "$H")
+same "an install whose first download fails still succeeds" "$?" 0
+contains "it says that it is trying again" "$OUT" "trying again"
+same "after waiting a moment first" "$(waited)" "2 "
+same "and what it installed is the verified release" "$(sha "$(data_of "$H")/app/petal.html")" "$WANT_HTML"
+run_installer "$H" sh --purge >/dev/null 2>&1
+OUT=$(flaky 2 "$H")
+same "two failures in a row are waited out too" "$?" 0
+same "with a longer wait the second time" "$(waited)" "2 4 "
+same "and the verified release is installed" "$(sha "$(data_of "$H")/app/petal.html")" "$WANT_HTML"
+run_installer "$H" sh --purge >/dev/null 2>&1
+same "the home folder is as it was before" "$(fingerprint "$H")" "$BEFORE_ALL"
+OUT=$(flaky 99 "$H")
+same "a download that never gets through is an error" "$?" 1
+same "after three tries" "$(($(wc -l <"$NET/asked")))" 3
+same "and two waits" "$(waited)" "2 4 "
+contains "the error says what the last try reported" "$OUT" "the last attempt reported: curl: (6) Could not resolve host"
+contains "and that nothing was changed" "$OUT" "nothing else on this computer was changed"
+same "and indeed the home folder is exactly as it was" "$(fingerprint "$H")" "$BEFORE_ALL"
+
+# The installer's own two sources, as when GitHub's file server cannot be reached and the mirror
+# fails once: three failures are GitHub, the mirror, GitHub again; then the mirror answers.
+printf '3\n' >"$NET/fails"
+rm -f "$NET/asked" "$NET/waits"
+OUT=$(env -i PATH="$NET:$PATH" HOME="$H" TMPDIR="${TMPDIR:-/tmp}" PETAL_ALLOW_ROOT=1 sh "$INSTALLER" 2>&1)
+same "with its own two sources, an install gets past GitHub being unreachable and the mirror failing once" "$?" 0
+same "it asked GitHub, then the mirror, and again in that order" "$(asked_hosts | cut -d' ' -f1-4)" "raw.githubusercontent.com cdn.jsdelivr.net raw.githubusercontent.com cdn.jsdelivr.net"
+same "having waited once" "$(waited)" "2 "
+same "and what it installed is the verified release" "$(sha "$(data_of "$H")/app/petal.html")" "$WANT_HTML"
+check_not "and asked for nothing except over https" grep -qv '^https://' "$NET/asked"
+run_installer "$H" sh --purge >/dev/null 2>&1
+# A file that arrives but is wrong is not asked for again.
+printf '0\n' >"$NET/fails"
+rm -f "$NET/asked" "$NET/waits"
+printf '%s\n' "$WORK/evil" >"$NET/serves"
+OUT=$(PATH="$NET:$PATH" SOURCE="https://downloads.example/petal" run_installer "$H" sh 2>&1)
+same "a wrong file from the network is refused" "$?" 1
+same "and is not asked for a second time" "$(($(wc -l <"$NET/asked")))" 1
+same "nor waited for" "$(waited)" ""
+contains "the reason is given" "$OUT" "did not match its checksum"
+same "and the home folder is exactly as it was" "$(fingerprint "$H")" "$BEFORE_ALL"
 
 section "Not stepping on other things"
 H=$(new_home "home-foreign")
